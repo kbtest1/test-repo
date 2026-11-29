@@ -84,6 +84,7 @@ Analytics is off by default. When `ANALYTICS_API_KEY` is empty, every capture ca
 
 - `ANALYTICS_API_KEY` – Project API key of a PostHog-compatible capture endpoint. Enables tracking when set.
 - `ANALYTICS_HOST` – Capture endpoint base URL. Defaults to `https://us.i.posthog.com`. Events are POSTed to `<ANALYTICS_HOST>/capture/`. It must use `https:`; plain `http:` is accepted only for `localhost` and `127.0.0.1`.
+- `ANALYTICS_USER_SALT` – Secret salt for hashing Slack user ids into the `user_key` property. Required for per-user metrics. Use a long random value and keep it stable: a new salt splits user history.
 - `ANALYTICS_TEST_CHANNEL_IDS` – Comma-separated Slack channel ids that are never tracked.
 - `ANALYTICS_TEST_USER_IDS` – Comma-separated Slack user ids that are never tracked.
 
@@ -108,7 +109,8 @@ The Slack AI journey emits these events:
 
 Payload rules:
 
-- Identity uses the Slack team id and user id. Event properties are an allow-list, so message text, prompts, model output, channel names, user names and secrets are never sent.
+- Identity keeps the Slack team id readable, because it is the group key. A raw Slack user id is never sent: it becomes `user_key`, the first 32 hex characters of `HMAC-SHA256(ANALYTICS_USER_SALT, user id)`. The same person always maps to the same value, and the id cannot be reversed without the salt. With no salt configured, events carry `team_id` only, so team-level metrics still work and per-user metrics do not.
+- Event properties are an allow-list, so message text, prompts, model output, channel names, user names and secrets are never sent.
 - `model_completion_finished` and `reply_posted` carry `outcome`: `ok` for a real answer, `fallback` when the model returned no usable text and the app sent its fixed fallback reply. The reply text itself is unchanged.
 - Message and reply lengths are reported as coarse buckets such as `1-200`, never as exact lengths.
 - Messages from bots, from a configured test channel or test user, and Slack retries of the same message `ts` produce no events. `/ask-ai` invocations from a configured test user are skipped too.

@@ -1,13 +1,17 @@
 // Provider-agnostic product analytics for the Slack AI assistant.
 //
 // Inert until ANALYTICS_API_KEY is set. Events go to any PostHog-compatible
-// capture endpoint. Two rules hold here: nothing may throw into a Slack
-// handler, and only allow-listed properties leave the process, so message text,
-// prompts, model output, channel names, user names and secrets cannot be sent.
+// capture endpoint. Three rules hold here: nothing may throw into a Slack
+// handler, only allow-listed properties leave the process, and a Slack user id
+// never leaves raw. It is replaced by a salted hash (`user_key`), so the same
+// person maps to the same value without the id being reversible.
+
+import { createHmac } from 'node:crypto';
 
 const DEFAULT_HOST = 'https://us.i.posthog.com';
 const MAX_STRING_LENGTH = 120;
 const REQUEST_TIMEOUT_MS = 2000;
+const USER_KEY_LENGTH = 32;
 
 export const ANALYTICS_EVENTS = Object.freeze({
   MESSAGE_RECEIVED: 'message_received',
@@ -18,11 +22,11 @@ export const ANALYTICS_EVENTS = Object.freeze({
   ASK_AI_COMMAND_INVOKED: 'ask_ai_command_invoked'
 });
 
-// Slack ids, coarse buckets, timings and outcomes are enough for funnels;
-// free text is never on the list.
+// The team id, a salted user hash, coarse buckets, timings and outcomes are
+// enough for funnels; free text and raw user ids are never on the list.
 const ALLOWED_PROPERTY_KEYS = [
   'team_id',
-  'user_id',
+  'user_key',
   'source',
   'outcome',
   'failed_step',
@@ -44,6 +48,17 @@ export function bucketTextLength(text) {
   if (length <= 600) return '201-600';
   if (length <= 2000) return '601-2000';
   return '2001+';
+}
+
+/**
+ * Stable, salted hash of a Slack user id. The same id and salt always produce
+ * the same key, and the id cannot be recovered without the salt. Without a salt
+ * there is no key at all, so no user-level identity is sent.
+ */
+export function hashUserKey(userId, salt) {
+  if (!userId || !salt) return undefined;
+
+  return createHmac('sha256', salt).update(String(userId)).digest('hex').slice(0, USER_KEY_LENGTH);
 }
 
 /** Drops unknown keys, non-scalar values and over-long strings. */
@@ -104,9 +119,12 @@ export function createAnalytics({ env = process.env, fetchImpl, now = () => Date
   }
 
   function identify({ teamId, userId } = {}) {
+    const salt = typeof env.ANALYTICS_USER_SALT === 'string' ? env.ANALYTICS_USER_SALT.trim() : '';
+    const userKey = hashUserKey(userId, salt);
+
     return {
       ...(teamId ? { team_id: teamId } : {}),
-      ...(userId ? { user_id: userId } : {})
+      ...(userKey ? { user_key: userKey } : {})
     };
   }
 
@@ -120,9 +138,9 @@ export function createAnalytics({ env = process.env, fetchImpl, now = () => Date
 
       const clean = sanitizeProperties(properties);
       const distinctId =
-        clean.team_id && clean.user_id
-          ? `${clean.team_id}:${clean.user_id}`
-          : clean.user_id || clean.team_id || 'unknown-slack-identity';
+        clean.team_id && clean.user_key
+          ? `${clean.team_id}:${clean.user_key}`
+          : clean.team_id || 'unknown-slack-identity';
       const send = transport ?? globalThis.fetch;
 
       if (typeof send !== 'function') return false;

@@ -69,6 +69,7 @@ beforeEach(() => {
     return { ok: true, status: 200 };
   };
   process.env.ANALYTICS_API_KEY = 'phc_test_key';
+  process.env.ANALYTICS_USER_SALT = 'test-salt';
   delete process.env.ANALYTICS_TEST_CHANNEL_IDS;
   delete process.env.ANALYTICS_TEST_USER_IDS;
 });
@@ -76,6 +77,7 @@ beforeEach(() => {
 after(() => {
   globalThis.fetch = realFetch;
   delete process.env.ANALYTICS_API_KEY;
+  delete process.env.ANALYTICS_USER_SALT;
 });
 
 test('a normal message emits the journey in order and leaks no message text', async () => {
@@ -104,7 +106,9 @@ test('a normal message emits the journey in order and leaks no message text', as
   ]);
 
   for (const { body } of sent) {
-    assert.equal(body.distinct_id, 'T123:U1');
+    assert.match(body.distinct_id, /^T123:[0-9a-f]{32}$/);
+    assert.equal('user_id' in body.properties, false);
+    assert.match(body.properties.user_key, /^[0-9a-f]{32}$/);
     assert.equal('text' in body.properties, false);
     assert.equal('prompt' in body.properties, false);
     assert.equal('channel_name' in body.properties, false);
@@ -117,6 +121,53 @@ test('a normal message emits the journey in order and leaks no message text', as
   assert.equal(serialized.includes('thread question'), false);
   assert.equal(serialized.includes('C123'), false);
   assert.equal(said[0].text, 'assistant reply');
+});
+
+test('the Slack user id is hashed, stable and never sent raw', async () => {
+  const { run, handlers } = harness();
+
+  await run(message({ user: 'U1' }));
+  await run(message({ user: 'U1' }));
+  await flush();
+
+  const received = sent.filter((request) => request.body.event === 'message_received');
+  const keys = received.map((request) => request.body.properties.user_key);
+
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], 'the same person maps to the same value');
+  assert.match(keys[0], /^[0-9a-f]{32}$/);
+  assert.equal(received[0].body.properties.team_id, 'T123', 'the team id stays readable');
+  assert.equal(JSON.stringify(sent).includes('U1'), false);
+
+  const respond = [];
+
+  await handlers['command:/ask-ai']({
+    ack: async () => {},
+    respond: async (payload) => respond.push(payload),
+    command: { team_id: 'T123', user_id: 'U9', channel_id: 'C1', text: 'summarize' },
+    logger: { error() {} }
+  });
+  await flush();
+
+  assert.equal(sent.at(-1).body.properties.source, 'slash_command');
+  assert.match(sent.at(-1).body.properties.user_key, /^[0-9a-f]{32}$/);
+  assert.equal(JSON.stringify(sent).includes('U9'), false);
+});
+
+test('without a salt no user key is sent and events still flow', async () => {
+  delete process.env.ANALYTICS_USER_SALT;
+
+  const { run } = harness();
+
+  await run(message({ user: 'U1' }));
+  await flush();
+
+  assert.equal(sent.length, 4);
+
+  for (const { body } of sent) {
+    assert.equal('user_key' in body.properties, false);
+    assert.equal(body.distinct_id, 'T123');
+  }
 });
 
 test('a bot message emits nothing', async () => {
@@ -230,6 +281,7 @@ test('sanitizeProperties drops anything outside the allow-list', () => {
   assert.deepEqual(
     sanitizeProperties({
       team_id: 'T1',
+      user_key: 'a'.repeat(32),
       user_id: 'U1',
       outcome: 'ok',
       text: 'message text',
@@ -239,6 +291,6 @@ test('sanitizeProperties drops anything outside the allow-list', () => {
       user_name: 'Ada',
       api_key: 'sk-live'
     }),
-    { team_id: 'T1', user_id: 'U1', outcome: 'ok' }
+    { team_id: 'T1', user_key: 'a'.repeat(32), outcome: 'ok' }
   );
 });

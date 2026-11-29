@@ -55,9 +55,11 @@ async function main() {
     return;
   }
 
+  // Same identity path as the app: the user id is hashed when a salt is set.
+  const identity = client.identify({ teamId: TEST_TEAM_ID, userId: TEST_USER_ID });
+
   const accepted = client.capture(ANALYTICS_EVENTS.MESSAGE_RECEIVED, {
-    team_id: TEST_TEAM_ID,
-    user_id: TEST_USER_ID,
+    ...identity,
     source: 'verification',
     message_length_bucket: '1-200',
     thread_reply: false
@@ -71,7 +73,9 @@ async function main() {
   }
 
   console.log(`Event:    ${ANALYTICS_EVENTS.MESSAGE_RECEIVED}`);
-  console.log(`Identity: ${TEST_TEAM_ID}:${TEST_USER_ID}`);
+  console.log(
+    `Identity: ${identity.user_key ? `${TEST_TEAM_ID}:${identity.user_key}` : `${TEST_TEAM_ID} (no user_key: ANALYTICS_USER_SALT is unset)`}`
+  );
 
   const result = await delivered;
   console.log(describeSend(result));
