@@ -6,7 +6,9 @@ import test, { after, beforeEach } from 'node:test';
 // own `complete` function.
 process.env.OPENAI_API_KEY ??= 'test-key';
 
-const { ANALYTICS_EVENTS, sanitizeProperties } = await import('../src/services/analytics.js');
+const { ANALYTICS_EVENTS, channelTypeOf, errorClassOf, sanitizeProperties } = await import(
+  '../src/services/analytics.js'
+);
 const { FALLBACK_REPLY } = await import('../src/services/openAiClient.js');
 const { registerMessageHandler } = await import('../src/handlers/messageHandler.js');
 
@@ -234,7 +236,33 @@ test('a failing step emits handler_failed without the error text', async () => {
   assert.equal(sent.at(-1).body.event, ANALYTICS_EVENTS.HANDLER_FAILED);
   assert.equal(failed.failed_step, 'model_completion_finished');
   assert.equal(failed.error_type, 'Error');
+  assert.equal(failed.error_class, 'unknown');
+  assert.equal(typeof failed.duration_ms, 'number', 'failures keep end-to-end duration_ms');
+  assert.equal('latency_ms' in failed, false);
   assert.equal(JSON.stringify(sent).includes('model exploded'), false);
+});
+
+test('one attempt shares an opaque request_id and carries the new allow-listed keys', async () => {
+  const { run } = harness();
+
+  await run(message());
+  await flush();
+
+  const byEvent = Object.fromEntries(sent.map((request) => [request.body.event, request.body.properties]));
+  const requestIds = new Set(sent.map((request) => request.body.properties.request_id));
+
+  assert.equal(requestIds.size, 1, 'every event of one attempt shares one request_id');
+  assert.match(
+    [...requestIds][0],
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    'a v4 UUID, never a Slack id or message text'
+  );
+  assert.equal(byEvent.message_received.channel_type, 'channel');
+  assert.equal(typeof byEvent.model_completion_finished.model, 'string');
+  assert.equal(typeof byEvent.model_completion_finished.latency_ms, 'number');
+  assert.equal('duration_ms' in byEvent.model_completion_finished, false, 'latency_ms replaced it');
+  assert.equal(byEvent.reply_posted.slack_ok, false, 'a missing Slack response is not ok');
+  assert.equal(JSON.stringify(sent).includes('C123'), false, 'no channel id leaves the process');
 });
 
 test('the slash command journey is tagged and counted once per trigger', async () => {
@@ -289,8 +317,45 @@ test('sanitizeProperties drops anything outside the allow-list', () => {
       output: 'model output',
       channel_name: '#secret',
       user_name: 'Ada',
-      api_key: 'sk-live'
+      api_key: 'sk-live',
+      request_id: 'b'.repeat(36),
+      channel_type: 'dm',
+      model: 'gpt-4o-mini',
+      slack_ok: true,
+      error_class: 'timeout',
+      latency_ms: 12,
+      raw_error: 'xoxb-123'
     }),
-    { team_id: 'T1', user_key: 'a'.repeat(32), outcome: 'ok' }
+    {
+      team_id: 'T1',
+      user_key: 'a'.repeat(32),
+      request_id: 'b'.repeat(36),
+      channel_type: 'dm',
+      model: 'gpt-4o-mini',
+      slack_ok: true,
+      error_class: 'timeout',
+      latency_ms: 12,
+      outcome: 'ok'
+    }
+  );
+});
+
+test('channel_type is coarse and error_class is a closed set', () => {
+  assert.equal(channelTypeOf('C123'), 'channel');
+  assert.equal(channelTypeOf('G123'), 'group');
+  assert.equal(channelTypeOf('D123'), 'dm');
+  assert.equal(channelTypeOf(undefined), undefined);
+
+  assert.deepEqual(
+    [
+      errorClassOf({ name: 'slack_webapi_rate_limited_error' }),
+      errorClassOf({ name: 'TimeoutError' }),
+      errorClassOf({ name: 'APIError', status: 401 }),
+      errorClassOf({ name: 'APIError', status: 429 }),
+      errorClassOf({ name: 'APIError', status: 503 }),
+      errorClassOf(new Error('xoxb-secret in the message')),
+      errorClassOf(undefined)
+    ],
+    ['rate_limit', 'timeout', 'auth', 'rate_limit', 'upstream_5xx', 'unknown', 'unknown']
   );
 });

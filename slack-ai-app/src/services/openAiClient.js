@@ -11,6 +11,9 @@ const defaultMaxTokens = process.env.MAX_TOKENS ? Number(process.env.MAX_TOKENS)
 
 const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
+// Exported so analytics can report which model produced a reply.
+export const MODEL = defaultModel;
+
 // The reply sent when the model returns no usable text. Exported so analytics
 // can tell a real answer from a fallback without changing the visible text.
 export const FALLBACK_REPLY = 'I was unable to generate a response. Please try again.';

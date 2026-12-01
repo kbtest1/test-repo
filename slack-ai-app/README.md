@@ -102,7 +102,7 @@ The Slack AI journey emits these events:
 | --- | --- |
 | `message_received` | A person's message passed the bot and test-traffic filters. |
 | `thread_context_loaded` | The thread history was fetched, with `context_message_count`. |
-| `model_completion_finished` | The model call returned, with `duration_ms` and `outcome`. |
+| `model_completion_finished` | The model call returned, with `model`, `latency_ms` and `outcome`. |
 | `reply_posted` | The reply was posted to Slack. |
 | `handler_failed` | A journey step failed, with `failed_step` and `error_type`. |
 | `ask_ai_command_invoked` | The `/ask-ai` slash command was used. |
@@ -113,6 +113,9 @@ Payload rules:
 - Event properties are an allow-list, so message text, prompts, model output, channel names, user names and secrets are never sent.
 - `model_completion_finished` and `reply_posted` carry `outcome`: `ok` for a real answer, `fallback` when the model returned no usable text and the app sent its fixed fallback reply. The reply text itself is unchanged.
 - Message and reply lengths are reported as coarse buckets such as `1-200`, never as exact lengths.
+- Every event of one attempt carries the same opaque `request_id` (a v4 UUID generated in the handler, never derived from a Slack id or message text), so attempts are counted once each.
+- `channel_type` is the coarse class (`channel`, `group`, `dm`) taken from the channel id prefix. A `G` id is a private channel or a multi-person DM; the id alone cannot separate them.
+- `model_completion_finished` carries `model` and `latency_ms` (the model call only). `reply_posted` carries `slack_ok`. `handler_failed` carries a bounded `error_class` and `duration_ms` (the whole attempt).
 - Messages from bots, from a configured test channel or test user, and Slack retries of the same message `ts` produce no events. `/ask-ai` invocations from a configured test user are skipped too.
 - A failing analytics provider never delays or breaks a reply.
 

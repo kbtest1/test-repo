@@ -1,5 +1,12 @@
-import { getChatCompletion, isFallbackReply } from '../services/openAiClient.js';
-import { ANALYTICS_EVENTS, analytics, bucketTextLength } from '../services/analytics.js';
+import { randomUUID } from 'node:crypto';
+import { MODEL, getChatCompletion, isFallbackReply } from '../services/openAiClient.js';
+import {
+  ANALYTICS_EVENTS,
+  analytics,
+  bucketTextLength,
+  channelTypeOf,
+  errorClassOf
+} from '../services/analytics.js';
 
 // Bot replies carry `bot_id`, and incoming webhooks carry the `bot_message`
 // subtype without one. Slack never sends `user: 'assistant'`; the legacy value
@@ -93,10 +100,22 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       teamId: boltContext?.teamId ?? message.team,
       userId: message.user
     });
+    // Opaque per-attempt id: generated here, never derived from a Slack id or
+    // message text, and shared by every event of this attempt.
+    const requestId = randomUUID();
+    const channelType = channelTypeOf(message.channel);
     let failedStep = ANALYTICS_EVENTS.MESSAGE_RECEIVED;
     let track = false;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...identity, source: 'message', ...properties });
+      if (track) {
+        analytics.capture(event, {
+          ...identity,
+          request_id: requestId,
+          source: 'message',
+          ...(channelType ? { channel_type: channelType } : {}),
+          ...properties
+        });
+      }
     };
 
     try {
@@ -142,22 +161,28 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       record(ANALYTICS_EVENTS.MODEL_COMPLETION_FINISHED, {
         success: true,
         outcome: outcomeOf(responseText),
-        duration_ms: modelDurationMs,
+        model: MODEL,
+        latency_ms: modelDurationMs,
         response_length_bucket: bucketTextLength(responseText)
       });
 
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
-      await say({
+      const posted = await say({
         text: responseText,
         thread_ts: threadTs
       });
 
-      record(ANALYTICS_EVENTS.REPLY_POSTED, { success: true, outcome: outcomeOf(responseText) });
+      record(ANALYTICS_EVENTS.REPLY_POSTED, {
+        success: true,
+        outcome: outcomeOf(responseText),
+        slack_ok: posted?.ok === true
+      });
     } catch (error) {
       record(ANALYTICS_EVENTS.HANDLER_FAILED, {
         failed_step: failedStep,
         success: false,
         error_type: error?.name ?? 'Error',
+        error_class: errorClassOf(error),
         duration_ms: Date.now() - startedAt
       });
 
@@ -174,6 +199,8 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
 
     const startedAt = Date.now();
     const identity = analytics.identify({ teamId: command.team_id, userId: command.user_id });
+    const requestId = randomUUID();
+    const channelType = channelTypeOf(command.channel_id);
     const track = counts({
       channel: command.channel_id,
       user: command.user_id,
@@ -181,7 +208,15 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     });
     let failedStep = ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...identity, source: 'slash_command', ...properties });
+      if (track) {
+        analytics.capture(event, {
+          ...identity,
+          request_id: requestId,
+          source: 'slash_command',
+          ...(channelType ? { channel_type: channelType } : {}),
+          ...properties
+        });
+      }
     };
 
     record(ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED, {
@@ -197,19 +232,25 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       record(ANALYTICS_EVENTS.MODEL_COMPLETION_FINISHED, {
         success: true,
         outcome: outcomeOf(responseText),
-        duration_ms: modelDurationMs,
+        model: MODEL,
+        latency_ms: modelDurationMs,
         response_length_bucket: bucketTextLength(responseText)
       });
 
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
-      await respond({ text: responseText, response_type: 'in_channel' });
+      const posted = await respond({ text: responseText, response_type: 'in_channel' });
 
-      record(ANALYTICS_EVENTS.REPLY_POSTED, { success: true, outcome: outcomeOf(responseText) });
+      record(ANALYTICS_EVENTS.REPLY_POSTED, {
+        success: true,
+        outcome: outcomeOf(responseText),
+        slack_ok: posted?.ok === true
+      });
     } catch (error) {
       record(ANALYTICS_EVENTS.HANDLER_FAILED, {
         failed_step: failedStep,
         success: false,
         error_type: error?.name ?? 'Error',
+        error_class: errorClassOf(error),
         duration_ms: Date.now() - startedAt
       });
 

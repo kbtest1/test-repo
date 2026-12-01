@@ -24,20 +24,59 @@ export const ANALYTICS_EVENTS = Object.freeze({
 
 // The team id, a salted user hash, coarse buckets, timings and outcomes are
 // enough for funnels; free text and raw user ids are never on the list.
-const ALLOWED_PROPERTY_KEYS = [
+export const ALLOWED_PROPERTY_KEYS = [
   'team_id',
   'user_key',
+  'request_id',
   'source',
+  'channel_type',
   'outcome',
   'failed_step',
   'error_type',
+  'error_class',
+  'model',
   'duration_ms',
+  'latency_ms',
+  'slack_ok',
   'success',
   'thread_reply',
   'message_length_bucket',
   'response_length_bucket',
   'context_message_count'
 ];
+
+/**
+ * Coarse channel class from the id prefix, so no channel id leaves the process.
+ * `G` covers private channels and multi-person DMs; the id alone cannot tell
+ * them apart.
+ */
+export function channelTypeOf(channelId) {
+  if (typeof channelId !== 'string' || channelId.length === 0) return undefined;
+
+  if (channelId.startsWith('C')) return 'channel';
+  if (channelId.startsWith('G')) return 'group';
+  if (channelId.startsWith('D')) return 'dm';
+
+  return undefined;
+}
+
+/**
+ * Bounded error class for the error-rate cohort. Reads only `name`, `code` and
+ * `status`: an error message can carry a token or request data.
+ */
+export function errorClassOf(error) {
+  const name = typeof error?.name === 'string' ? error.name : '';
+  const code = error?.code;
+  const status = error?.status;
+
+  if (/rate_?limit/i.test(name) || code === 429 || status === 429) return 'rate_limit';
+  if (/timeout|timedout|abort/i.test(name) || code === 'ETIMEDOUT') return 'timeout';
+  if (status === 401 || status === 403) return 'auth';
+  if (typeof status === 'number' && status >= 500) return 'upstream_5xx';
+  if (/slack/i.test(name) || /slack/i.test(String(error?.code ?? ''))) return 'slack_api';
+
+  return 'unknown';
+}
 
 /** Coarse length bucket, so exact message sizes never leave the process. */
 export function bucketTextLength(text) {
