@@ -77,6 +77,47 @@ See `.env.example` for the full list of supported variables. The Bolt app accept
 - Use the OpenAI client wrapper to add tools such as function calling or embeddings.
 - Implement persistence for conversation history or user preferences.
 
+## Production Deployment
+
+The repository ships a production `Dockerfile` for this app. It installs production dependencies with `npm ci --omit=dev`, runs as the non-root user `node` (uid 1000), and starts the app with `node src/index.js`.
+
+### Node version constraint
+
+Node **24.22.3** is required, and both the `Dockerfile` and `.nvmrc` pin that version. `@slack/bolt` 3.x is a CommonJS package that Node exposes to ES module importers only from version 24. Node 20 and Node 22 fail at startup with `SyntaxError: Named export 'App' not found`.
+
+### Required environment variables
+
+The app exits at startup when a required variable is missing:
+
+- `SLACK_BOT_TOKEN` – bot token (`xoxb-...`)
+- `SLACK_SIGNING_SECRET` – app signing secret
+- `SLACK_APP_TOKEN` – app-level token for Socket Mode (`xapp-...`)
+- `OPENAI_API_KEY` – OpenAI API key
+
+Optional: `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` (see the health endpoint below).
+
+Pass the variables at run time. Do not bake them into the image.
+
+### Build and run the image
+
+```bash
+docker build -t slack-ai-app .
+docker run --rm -e SLACK_BOT_TOKEN -e SLACK_SIGNING_SECRET -e SLACK_APP_TOKEN -e OPENAI_API_KEY slack-ai-app
+```
+
+The app uses Socket Mode, so the container needs outbound network access to Slack and to the OpenAI API. It does not need an inbound public URL.
+
+### Health endpoint
+
+The health endpoint is disabled by default. Set `PORT` to enable it:
+
+```bash
+docker run --rm -e PORT=3000 ... -p 3000:3000 slack-ai-app
+```
+
+- `GET /health` returns `503 {"status":"connecting"}` until Bolt has connected, then `200 {"status":"ready"}`.
+- Any other path returns `404 {"status":"not_found"}`.
+
 ## License
 
 MIT
