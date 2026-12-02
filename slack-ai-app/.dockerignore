@@ -1,0 +1,25 @@
+# Keep image build context small and free of secrets and local state.
+
+# Dependencies are installed inside the image from package-lock.json.
+node_modules
+
+# Tests, coverage output and local environment files are not part of the runtime.
+tests
+test
+coverage
+.env
+.env.*
+!.env.example
+
+# Version control and editor noise.
+.git
+.gitignore
+.DS_Store
+
+# Build instructions do not need to be inside the image.
+Dockerfile
+.dockerignore
+
+# Logs.
+*.log
+npm-debug.log*
