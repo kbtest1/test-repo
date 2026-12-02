@@ -2,9 +2,15 @@
 
 Scope: `slack-ai-app/` (Slack Bolt + OpenAI bot) and `website/` (static landing page).
 
-Baseline: `main` at `b55a463`, checked on 2026-11-28.
+Baseline: `main` at `b55a463`, read on 2026-11-28, plus the analytics code in
+https://github.com/kbtest1/test-repo/pull/27 (head `a112056`) and its stacked
+correction https://github.com/kbtest1/test-repo/pull/31 (head `2a44f18`). All
+`slack-ai-app` line numbers below are at `2a44f18`.
 
-Result: **1 journey, 6 steps, 0 tracked.**
+Result: **1 journey, 6 steps, 0 tracked on `main`.** All six steps emit at least
+one event in #27, so they are **instrumented in #27, tracked once it lands**.
+Nothing is tracked on `main` yet, because #27 and this documentation PR (#28) are
+unmerged.
 
 Only journeys that a real user can complete end to end are counted. The Slack bot
 qualifies. The website does not: it is scaffold content with placeholder copy and
@@ -14,17 +20,18 @@ the denominator.
 ## How the tracking state was checked
 
 This inventory is based on reading the code, not on assumption. The checks below
-were run against tracked files at `b55a463`.
+were run against tracked files at `b55a463`; the last column states what #27
+changes.
 
 | Check | Method | Result |
 | --- | --- | --- |
-| Analytics or telemetry library | Search of all tracked files for known analytics names (pattern below) | No matches |
+| Analytics or telemetry library | Search of all tracked files for known analytics names (pattern below) | No matches at `b55a463`; #27 adds `slack-ai-app/src/services/analytics.js`, a PostHog-compatible client over `fetch` with no new dependency |
 | Event attributes in the page markup | `git grep -n "data-" -- website` | No matches |
-| Instrumentation dependencies | `slack-ai-app/package.json` | Only `@slack/bolt`, `dotenv`, `openai`; no analytics package |
-| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls, 2 startup `console` calls; no structured events |
+| Instrumentation dependencies | `slack-ai-app/package.json` | Only `@slack/bolt`, `dotenv`, `openai`; #27 adds no package |
+| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls and 2 startup `console` calls at `b55a463`; the #31 handler has 4 `logger.error` calls at `handlers/messageHandler.js:180,193,257,268` |
 | Placeholder copy in the website | `git grep -n -i -E "event name\|date tbd\|goes here\|describe the event" -- website` | 7 matches, listed below |
 | Deployment or CI definition | `git ls-files` | No `.github/` directory and no deploy config tracked |
-| Tests | `slack-ai-app/package.json` | No `test` script |
+| Tests | `slack-ai-app/package.json` | No `test` script at `b55a463`; #27 adds `"test": "node --test"` and `slack-ai-app/test/`. The suite passes on Node 24: 23 tests at `a112056`, 31 with #31 at `2a44f18` |
 
 The analytics search pattern was:
 
@@ -34,32 +41,35 @@ git grep -n -iE "posthog|segment|mixpanel|amplitude|gtag|googletagmanager|analyt
 
 Files read in full: `slack-ai-app/src/index.js`,
 `slack-ai-app/src/handlers/messageHandler.js`,
-`slack-ai-app/src/services/openAiClient.js`, `website/index.html`,
+`slack-ai-app/src/services/openAiClient.js`,
+`slack-ai-app/src/services/analytics.js`, `website/index.html`,
 `website/main.js`, `website/speakers.js`.
 
 ## The counted journey
 
 Journey: **a Slack user asks a question and gets an answer.** It has two entry
-points, a channel message and the `/ask-ai` command, and six steps. All six are
-untracked.
+points, a channel message and the `/ask-ai` command, and six steps. All six emit at
+least one event in #27; none is tracked on `main`.
 
-| Journey | Step | User-facing feature | Tracked today | Event that would track it | Decision the metric supports | Priority |
+| Journey | Step | User-facing feature | Tracked today | Event that tracks it (instrumented in #27, fields from #31) | Decision the metric supports | Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| Answer a question in Slack | S1 Message received | Bot receives a channel message (`handlers/messageHandler.js:11`) | No | `slack_message_received` (`channel_id`, `channel_type`, `user_id`, `is_thread_reply`, `request_id`) | Is the bot in the right channels, and how much demand exists? | P1 |
-| Answer a question in Slack | S2 Thread context loaded | Bot reads the thread before answering (`handlers/messageHandler.js:17-24`) | No | `slack_thread_context_loaded` (`thread_message_count`, `latency_ms`, `outcome`) | Does context reading fail or slow replies, and does long context correlate with worse answers? | P1 |
-| Answer a question in Slack | S3 Model completion returned | OpenAI answer generated (`services/openAiClient.js:25-39`) | No | `slack_completion_finished` (`model`, `latency_ms`, `outcome` is `ok`, `fallback_text`, or `error`, and `context_message_count`) | Is the model fast enough, and how often does it return no usable text? | P0 |
-| Answer a question in Slack | S4 Reply posted | Answer visible in the thread (`handlers/messageHandler.js:27-30`) | No | `slack_reply_posted` (`slack_ok`, `latency_ms`, `outcome`, `request_id`) | Did the user actually get an answer? This is the product's value moment | P0 |
-| Answer a question in Slack | S5 Error path | Generic error reply, or no reply at all (`handlers/messageHandler.js:31-37`) | No | `slack_handler_error` (`error_class`, `failed_step`, `request_id`) | How often does the bot fail, and at which step? | P0 |
-| Answer a question in Slack | S6 `/ask-ai` answer | Slash command acknowledged, answered in channel (`handlers/messageHandler.js:40-53`) | No | `ask_ai_command_received` and `ask_ai_response_posted` (`user_id`, `latency_ms`, `slack_ok`), plus `ask_ai_error` (`error_class`, `failed_step`) | Is the second entry point used enough to justify its support cost? | P2 |
+| Answer a question in Slack | S1 Message received | Bot receives a channel message (`handlers/messageHandler.js:133`) | Instrumented in #27; tracked once it lands | `message_received` (`team_id`, `user_key`, `channel_type`, `thread_reply`, `message_length_bucket`, `source = message`, `request_id`) | Is the bot in the right channels, and how much demand exists? | P1 |
+| Answer a question in Slack | S2 Thread context loaded | Bot reads the thread before answering (`handlers/messageHandler.js:139-151`) | Instrumented in #27; tracked once it lands | `thread_context_loaded` (`context_message_count`) | Does context reading fail or slow replies, and does long context correlate with worse answers? | P1 |
+| Answer a question in Slack | S3 Model completion returned | OpenAI answer generated (`handlers/messageHandler.js:153-165`, `services/openAiClient.js:31-57`) | Instrumented in #27; tracked once it lands | `model_completion_finished` (`model`, `success`, `outcome` is `ok` or `fallback`, `duration_ms`, `latency_ms`, `response_length_bucket`) | Is the model fast enough, and how often does it return no usable text? | P0 |
+| Answer a question in Slack | S4 Reply posted | Answer visible in the thread (`handlers/messageHandler.js:168-177`) | Instrumented in #27; tracked once it lands | `reply_posted` (`success`, `outcome`, `slack_ok`, `latency_ms`) | Did the user actually get an answer? This is the product's value moment | P0 |
+| Answer a question in Slack | S5 Error path | Generic error reply, or no reply at all (`handlers/messageHandler.js:180-206`) | Instrumented in #27; tracked once it lands | `handler_failed` (`failed_step`, `error_class`, `error_type`, `success`, `slack_ok`, `duration_ms`, `latency_ms`) | How often does the bot fail, and at which step? | P0 |
+| Answer a question in Slack | S6 `/ask-ai` answer | Slash command acknowledged, answered in channel (`handlers/messageHandler.js:208-282`) | Instrumented in #27; tracked once it lands | `ask_ai_command_invoked` (`message_length_bucket`), then `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = slash_command` | Is the second entry point used enough to justify its support cost? | P2 |
 
 Step S6 has four internal stages: acknowledgement, completion, response, and error.
-It counts as one step because it is one user action. The two events plus the error
-event carry the stage as `failed_step`, so the stages are still measurable.
+It counts as one step because it is one user action. `ask_ai_command_invoked` marks
+entry; the shared completion, reply, and failure events carry `failed_step`, so the
+stage is measurable.
 
-The subtype filter at `handlers/messageHandler.js:13-15` is not a seventh step. It
-is an internal gate that drops non-`bot_message` subtypes silently, so raw Slack
-volume overstates traffic. Emit `slack_message_skipped_subtype` to quantify the
-difference and to keep the S1 denominator honest.
+The subtype filter at `handlers/messageHandler.js:119-121` is not a seventh step.
+It is an internal gate that drops non-`bot_message` subtypes silently, so raw Slack
+volume overstates traffic. `message_received` fires after the filter, and the code
+emits no event for a skipped message, so that difference is not measurable from
+analytics.
 
 ## Placeholder and non-functional content (not counted)
 
@@ -90,47 +100,59 @@ a consent decision for a client-side script.
 | W2 In-page anchor navigation | Links scroll to sections; no new document load | Real content in each section | `web_section_view` |
 | W3 Speaker grid render | Builds 2 cards from `speakers.js` | Real speaker data | `web_speaker_grid_rendered` |
 | W4 Speaker card click | `<article>` with no link and no listener (`main.js:6-19`) | A clickable card and a destination | `web_speaker_card_clicked` |
-| W5 Header Register CTA | `href="#register"`, no form (`index.html:19`) | Registration destination | `web_cta_clicked` (`cta_id = nav_register`) |
-| W6 Hero Get tickets CTA | `href="#register"`, no form (`index.html:31`) | Registration destination | `web_cta_clicked` (`cta_id = hero_get_tickets`) |
-| W7 Hero Meet the speakers CTA | `href="#speakers"` (`index.html:32`) | Real speaker content | `web_cta_clicked` (`cta_id = hero_meet_speakers`) |
-| W8 Register now CTA | `href="#"`, no destination (`index.html:85`) | Ticketing endpoint | `web_cta_clicked` (`cta_id = register_now`) |
+| W5 Header Register CTA | `href="#register"`, no form (`index.html:19`) | Registration destination | `web_cta_clicked` with placement `nav_register` |
+| W6 Hero Get tickets CTA | `href="#register"`, no form (`index.html:31`) | Registration destination | `web_cta_clicked` with placement `hero_get_tickets` |
+| W7 Hero Meet the speakers CTA | `href="#speakers"` (`index.html:32`) | Real speaker content | `web_cta_clicked` with placement `hero_meet_speakers` |
+| W8 Register now CTA | `href="#"`, no destination (`index.html:85`) | Ticketing endpoint | `web_cta_clicked` with placement `register_now` |
 
 Instrumenting a placeholder page would produce numbers about a page that cannot
 convert. These rows are recorded so the work is not lost, not counted as coverage.
 
 ## Largest gaps, ranked
 
+These were the gaps; #27 closes the first four. The remaining risk is release and
+configuration, not missing events.
+
 1. **Reply outcome (S3, S4).** The bot's core promise is an answer in the thread.
-   Today there is no event, no timestamp, and no correlation ID on that path, so
-   the team cannot compute a reply success rate, a latency percentile, or a
-   completion volume. Worse, `services/openAiClient.js:39` returns a fixed
-   sentence (`"I was unable to generate a response. Please try again."`) when the
-   model returns no text, and the handler posts that sentence as a normal success.
-   A silent model failure therefore looks like a delivered answer to any observer
-   of Slack history. This is the first gap to close.
-2. **Error path (S5).** Errors reach only `logger.error(error)` with no channel,
-   user, request ID, or failed step. The error reply is itself sent inside the
-   `catch` block with no second `try`, so a failed error reply leaves no trace at
-   all. An acknowledgement failure in `/ask-ai` sits outside the `try` entirely.
-3. **Eligible traffic (S1).** No event on receipt, and the subtype filter drops
-   messages without a trace, so there is no denominator for any rate.
-4. **`/ask-ai` usage (S6).** No data on a second entry point that the README
-   advertises as a feature.
+   #27 adds `model_completion_finished` and `reply_posted`; #31 adds the shared
+   `request_id`, `latency_ms`, and `model`, so a reply success rate and latency
+   percentiles become computable. `FALLBACK_REPLY` is no longer a silent success:
+   `outcomeOf` at `handlers/messageHandler.js:89-91` marks it `fallback`.
+2. **Error path (S5).** #27 adds `handler_failed` with `failed_step` and
+   `error_type`; #31 adds `error_class` and `slack_ok`. The error reply also has its own
+   `try`, so a failed error reply is still recorded. One exception remains: the
+   `ack()` call at `handlers/messageHandler.js:209` sits outside the `try`, so an
+   acknowledgement failure emits nothing.
+3. **Eligible traffic (S1).** #27 adds `message_received` with `team_id` and
+   `user_key`; #31 adds `channel_type`. Together they give rates a denominator. Messages
+   dropped by the subtype filter still leave no trace.
+4. **`/ask-ai` usage (S6).** #27 adds `ask_ai_command_invoked`, and the command
+   path shares the completion, reply, and failure events with `source =
+   slash_command`.
 
 The website's missing registration destination is a product gap, not a coverage
 gap, and it does not appear in this ranking.
 
+One operational gap remains after #27: the analytics client is inert until
+`ANALYTICS_API_KEY` is set, and `user_key` is omitted until
+`ANALYTICS_USER_SALT` is set. Test traffic is excluded only when
+`ANALYTICS_TEST_CHANNEL_IDS` and `ANALYTICS_TEST_USER_IDS` are set.
+
 ## Questions that cannot be answered today
+
+These cannot be answered on `main`. #27 adds the event in the last column; each
+question becomes answerable after #27 and #28 merge and a destination is
+configured.
 
 | Question | Why it cannot be answered | Smallest instrumentation change |
 | --- | --- | --- |
-| How many messages does the bot answer per day? | No event on message receipt; Slack history shows replies, not attempts or skips | One `slack_message_received` event at `handlers/messageHandler.js:11`, before the filter |
-| What share of attempts produce a real answer? | The fallback sentence is posted as normal text; no outcome field exists | Emit `outcome = fallback_text` at `services/openAiClient.js:39`, and `slack_reply_posted` after `say` |
-| How fast is the bot? | No timestamps are recorded around the thread read or the model call | Record `Date.now()` before and after `getChatCompletion`, emit `latency_ms` |
-| How often does the bot fail, and where? | Two `logger.error` calls carry no context, and both catch blocks merge all failure steps into one line | One `error_class` and `failed_step` property on each of the two catch blocks |
-| Does the bot fail more on long threads? | Thread length is never recorded | Add `thread_message_count` to the context event |
-| Is `/ask-ai` used? | No event on command receipt or response | One event at `handlers/messageHandler.js:41` |
-| How many messages are skipped by the subtype filter? | The filter returns silently | One `slack_message_skipped_subtype` event with `subtype` |
+| How many messages does the bot answer per day? | No event on message receipt; Slack history shows replies, not attempts or skips | `message_received` at `handlers/messageHandler.js:133`, plus the attempt events, deduplicated on `request_id` |
+| What share of attempts produce a real answer? | The fallback sentence is posted as normal text; no outcome field exists on `main` | `outcome = fallback` on `model_completion_finished` at `handlers/messageHandler.js:158-165`, and `reply_posted` after `say` |
+| How fast is the bot? | No timestamps are recorded around the thread read or the model call on `main` | `latency_ms` around `complete()` at `handlers/messageHandler.js:154-165`, and on `reply_posted` |
+| How often does the bot fail, and where? | Two `logger.error` calls carry no context, and both catch blocks merge all failure steps into one line | `error_class` and `failed_step` on `handler_failed` at `handlers/messageHandler.js:196-204` |
+| Does the bot fail more on long threads? | Thread length is never recorded | `context_message_count` on `thread_context_loaded` at `handlers/messageHandler.js:151`; a failed read has no count |
+| Is `/ask-ai` used? | No event on command receipt or response | `ask_ai_command_invoked` at `handlers/messageHandler.js:228-230` |
+| How many messages are skipped by the subtype filter? | The filter returns silently | None in #27: no skip event is emitted, so this cannot be measured from analytics |
 
 These questions are blocked until the website is functional. They are not
 coverage gaps today:
@@ -149,41 +171,57 @@ coverage gaps today:
 - **`speakers.js` has 2 entries**, while the page copy claims `10+ speakers`. Both
   are placeholder content. The section intro also tells developers how to edit the
   file, which confirms the page is not in a user-facing state.
-- **`handlers/messageHandler.js:5`** maps a thread author to the `assistant` role
-  only when `msg.user === 'assistant'`. Slack does not send that literal value as
-  `user`, so bot replies enter the context as `user` messages. This is a product
-  defect, not a metric gap; it is recorded because it changes what "context
-  loaded" means, and it is out of scope for this documentation PR.
-- **No user identity is persisted.** Slack payloads carry `user_id`, but the app
-  stores nothing, so per-user cohorts and unique-user counts are impossible today.
+- **Bot-authored thread messages are detected by `isBotAuthoredMessage`**
+  (`handlers/messageHandler.js:14-21`), which #26 added. It maps a message to the
+  `assistant` role when it has a `bot_id`, the `bot_message` subtype, the legacy
+  `user: 'assistant'` value, or the app's own bot user id (`:38`). The legacy
+  `user === 'assistant'` clause is one of four checks, not the mechanism.
+- **User identity is hashed, not stored raw.** The app sends `user_key`, a salted
+  HMAC-SHA256 of the Slack user id truncated to 32 hex characters, and never the
+  raw id. Without `ANALYTICS_USER_SALT` the field is omitted, so unique-user counts
+  require the salt to be configured.
 - **Log retention and access were not verified.** The inventory does not assume
-  that production logs exist, are retained, or are readable by the team.
+  that production logs exist, are retained, or are readable by the team. The same
+  applies to the analytics destination: no project or key is configured.
 
 ## Proposed event properties
 
+The allow-list `ALLOWED_PROPERTY_KEYS` in `services/analytics.js` is the schema.
+Exactly these keys can leave the process; every other key is dropped, and #31 adds
+`request_id`, `model`, `latency_ms`, `slack_ok`, `channel_type`, and `error_class`.
 Keep payloads free of message content, prompts, and completions.
 
 | Property | Applies to | Purpose |
 | --- | --- | --- |
-| `request_id` | All Slack events | Correlates S1-S6 into one attempt |
-| `workspace_id`, `channel_id`, `channel_type` | Slack events | Segment by workspace and channel |
-| `user_id` | Slack events | Unique-user counts and cohorts (store the Slack ID, not the profile) |
-| `is_thread_reply`, `thread_message_count` | Slack message events | Context and cohort analysis |
-| `model` | Completion events | Compare model versions |
-| `latency_ms` | Context, completion, reply events | Percentiles |
-| `outcome` | Completion, reply events | `ok`, `fallback_text`, `error` |
-| `error_class`, `failed_step` | Error events | Attribution |
-| `session_id`, `path`, `referrer_class` | Website events, only after the site is functional | Funnel and attribution |
-| `cta_id` | Website CTA events, only after a destination exists | Compare placements |
-| `app_version` | All events | Correlate behaviour with releases |
+| `team_id` | All Slack events | Workspace identity, from the Bolt team id |
+| `user_key` | All Slack events | Salted HMAC-SHA256 of the Slack user id, 32 hex characters; omitted without a salt |
+| `source` | All Slack events | `message` or `slash_command`; separates the two journeys |
+| `outcome` | Completion and reply events | `ok` or `fallback`, set from the posted text |
+| `failed_step` | `handler_failed` | The event name where the attempt failed |
+| `error_type` | `handler_failed` | The thrown error's name |
+| `error_class` | `handler_failed` | Bounded vocabulary: `auth_error`, `rate_limit`, `timeout`, `network_error`, `slack_error`, `model_error`, `unknown_error` |
+| `duration_ms` | Completion and failure events | Model call or attempt duration |
+| `latency_ms` | Completion, reply, and failure events | Percentiles; equals `duration_ms` on the completion events |
+| `success` | Completion, reply, and failure events | `true` on the success events, `false` on `handler_failed` |
+| `thread_reply` | `message_received` only | Whether the trigger message is a thread reply |
+| `channel_type` | All Slack events | `channel`, `group`, or `dm`; never a channel id; omitted when unrecognised |
+| `request_id` | All Slack events | v4 UUID per attempt, shared by that attempt's events |
+| `model` | Completion events | Model name, from `getModelName()` |
+| `slack_ok` | Reply and failure events | Whether Slack accepted the post |
+| `message_length_bucket` | `message_received`, `ask_ai_command_invoked` | Coarse input size |
+| `response_length_bucket` | Completion events | Coarse output size |
+| `context_message_count` | `thread_context_loaded` | Turns read from the thread |
+
+The website emits nothing. Any website instrumentation must extend this allow-list
+before its properties can be sent.
 
 ## Non-goals of this PR
 
-This PR adds documentation only. It does not change any file under
-`slack-ai-app/src` or `website`, and it adds no dependency or configuration. It is
-therefore independent of the open instrumentation and CI pull requests.
+This PR adds documentation only. It changes no file under `slack-ai-app/src` or
+`website`, and it adds no dependency or configuration. #27 supplies the code and
+#31 corrects the shared fields; this PR must merge after #27. Nothing is tracked on
+`main` until #27 and #28 merge.
 
-This inventory describes `main` at `b55a463`. An open pull request,
-https://github.com/kbtest1/test-repo/pull/27, proposes instrumentation for the
-Slack journey. If that pull request merges, re-check the Slack rows before you
-use this table; the tracking column will be stale for any step it covers.
+The inventory base is `main` at `b55a463`. If a later pull request changes the
+event set or the allow-list, re-check both tables against `ALLOWED_PROPERTY_KEYS`
+before you use them.
