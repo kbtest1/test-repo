@@ -15,6 +15,9 @@ const USER_KEY_LENGTH = 32;
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MODEL_PATTERN = /^[A-Za-z0-9._:-]{1,60}$/;
+// Slack reports a rate limit as `slack_webapi_rate_limited_error` with no
+// numeric status, so the code and name are matched as well.
+const RATE_LIMIT_PATTERN = /rate[_-]?limit/i;
 
 export const ANALYTICS_EVENTS = Object.freeze({
   MESSAGE_RECEIVED: 'message_received',
@@ -42,7 +45,7 @@ export const ERROR_CLASSES = Object.freeze([
 
 // The team id, a salted user hash, coarse buckets, timings and outcomes are
 // enough for funnels; free text and raw user ids are never on the list.
-const ALLOWED_PROPERTY_KEYS = [
+export const ALLOWED_PROPERTY_KEYS = [
   'team_id',
   'user_key',
   'source',
@@ -101,6 +104,8 @@ export function classifyErrorClass(error = {}, { step } = {}) {
 
   if (status === 401 || status === 403) return 'auth_error';
   if (status === 429) return 'rate_limit';
+  if (RATE_LIMIT_PATTERN.test(code) || RATE_LIMIT_PATTERN.test(name)) return 'rate_limit';
+  if (error?.data?.error === 'ratelimited') return 'rate_limit';
   if (name === 'TimeoutError' || name === 'AbortError' || code === 'ETIMEDOUT') return 'timeout';
   if (['ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EPIPE'].includes(code)) {
     return 'network_error';
