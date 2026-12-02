@@ -66,14 +66,14 @@ names, properties, and line numbers are taken from #31's head `2a44f18`.
 
 | Field | Value |
 | --- | --- |
-| Definition | The share of message attempts that ended with a bot reply containing real model output, delivered successfully to Slack. An attempt counts as a success only when `reply_posted` carries `outcome = ok` and `slack_ok = true`. The handler sets `outcome` from the text it is about to post, with `outcomeOf` at `handlers/messageHandler.js:89-91`. |
+| Definition | The share of message attempts that ended with a bot reply containing real model output and a send that did not throw. An attempt counts as a success only when `reply_posted` carries `outcome = ok` and `slack_ok = true`. The handler sets `outcome` from the text it is about to post, with `outcomeOf` at `handlers/messageHandler.js:89-91`. |
 | Numerator | Count of distinct `request_id` values with `reply_posted` where `outcome = ok` and `slack_ok = true`, and `source = message`. |
 | Denominator | Count of distinct `request_id` values with `model_completion_finished`, `reply_posted`, or `handler_failed` (that is, M1). |
 | Cohort | Per team, per `channel_type`, and split by `thread_reply` and by `model`. Exclude test channels and test users. |
 | Reporting window | 7-day rolling, reported each day, with the daily value alongside it. |
 | Source of truth today | None on `main`. Slack history cannot separate a real answer from `FALLBACK_REPLY` (`services/openAiClient.js:16`) without reading every reply's text, and even then the sentence is not unique to the fallback path. |
 | Source of truth after instrumentation | Event store, join of `reply_posted` and `model_completion_finished` on `request_id`, with `outcome` set at the source. |
-| Notes | This metric is misleading if `outcome` is derived from the reply text after the fact. The code sets `outcome` to `ok` or `fallback` where the reply is produced. A rise in M5 depresses M2 by construction. |
+| Notes | This metric is misleading if `outcome` is derived from the reply text after the fact. The code sets `outcome` to `ok` or `fallback` where the reply is produced, and it records delivery optimistically: a reply Slack rejects without throwing is not a handler failure, so it does not appear in M4, and at #27 and #31 `reply_posted` records `slack_ok` as true at every send site, so such a reply still counts as a success in M2 until #32 records the send result. A rise in M5 depresses M2 by construction. |
 
 ## M3 — Model latency
 
