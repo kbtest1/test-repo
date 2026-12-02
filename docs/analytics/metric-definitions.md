@@ -34,6 +34,20 @@ names, properties, and line numbers are taken from #31's head `2a44f18`.
   those three are definitions for later, not instrumentation targets now. Do not
   build a dashboard on them before a user can complete a journey there.
 
+## Queries
+
+[kpi-queries.sql](./kpi-queries.sql) holds one query for each of M1 to M5, and
+[kpi-queries-check.sql](./kpi-queries-check.sql) holds a self-checking fixture
+for one synthetic day. Both files run unchanged on SQLite 3.25 or later and on
+Postgres, and both read a table named `events` whose columns are the documented
+properties: `event_name`, `request_id`, `team_id`, `user_key`, `source`,
+`outcome`, `failed_step`, `error_class`, `latency_ms`, `duration_ms`, `slack_ok`,
+`thread_reply`, `channel_type`, `model`, `message_length_bucket`,
+`response_length_bucket`, `context_message_count`, and `ts` (ISO-8601 UTC text).
+These are reference queries, not the production store. Run them with
+`sqlite3 /tmp/kpi.db < docs/analytics/kpi-queries-check.sql`; every assertion
+prints `PASS`.
+
 ## Metric index
 
 | ID | Metric | Answers | Status |
