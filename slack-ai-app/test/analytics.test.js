@@ -421,6 +421,58 @@ test('a delivered reply records slack_ok and the end-to-end latency', async () =
   assert.equal(said.length, 1);
 });
 
+test('slack_ok follows the result Slack returns from say', async () => {
+  const accepted = harness({ say: async () => ({ ok: true }) });
+
+  await accepted.run(message());
+  await flush();
+
+  const acceptedReply = sent.find((request) => request.body.event === ANALYTICS_EVENTS.REPLY_POSTED);
+
+  assert.equal(acceptedReply.body.properties.slack_ok, true, 'an accepted reply is delivered');
+
+  sent = [];
+  const rejected = harness({ say: async () => ({ ok: false }) });
+
+  await assert.doesNotReject(rejected.run(message()), 'an explicit failure does not throw');
+  await flush();
+
+  const rejectedReply = sent.find((request) => request.body.event === ANALYTICS_EVENTS.REPLY_POSTED);
+
+  assert.equal(rejectedReply.body.properties.slack_ok, false, 'an explicit rejection is not delivered');
+  assert.equal(
+    sent.some((request) => request.body.event === ANALYTICS_EVENTS.HANDLER_FAILED),
+    false,
+    'no error path when Slack answers without throwing'
+  );
+
+  sent = [];
+  const noPayload = harness({ say: async () => undefined });
+
+  await noPayload.run(message());
+  await flush();
+
+  const noPayloadReply = sent.find(
+    (request) => request.body.event === ANALYTICS_EVENTS.REPLY_POSTED
+  );
+
+  assert.equal(noPayloadReply.body.properties.slack_ok, true, 'a missing payload is treated as success');
+});
+
+test('classifyErrorClass maps a Slack rate limit without a numeric status', () => {
+  assert.equal(classifyErrorClass({ code: 'slack_webapi_rate_limited_error' }), 'rate_limit');
+  assert.equal(classifyErrorClass({ name: 'slack_webapi_rate_limited_error' }), 'rate_limit');
+  assert.equal(classifyErrorClass({ data: { error: 'ratelimited' } }), 'rate_limit');
+  assert.equal(classifyErrorClass({ status: 429 }), 'rate_limit', 'a numeric 429 still matches');
+  assert.equal(classifyErrorClass({ status: 401 }), 'auth_error');
+  assert.equal(
+    classifyErrorClass({ code: 'slack_webapi_error' }, { step: ANALYTICS_EVENTS.REPLY_POSTED }),
+    'slack_error',
+    'a reply-step failure keeps its own class'
+  );
+  assert.equal(classifyErrorClass(new Error('unexpected failure')), 'unknown_error');
+});
+
 test('a reply Slack rejects records slack_ok false and a slack error class', async () => {
   const { run } = harness({
     say: async () => {

@@ -15,16 +15,15 @@
 //     `handler_failed`, `ask_ai_command_invoked`.
 //   - `model_completion_finished` carries both `duration_ms` and `latency_ms`;
 //     `reply_posted` and `handler_failed` carry `latency_ms`.
-//   - `ALLOWED_PROPERTY_KEYS` is module-private, so this suite reads the list
-//     from the shipped source instead of guessing it.
-//   - A failing `say` is simulated by throwing, because the handler records
-//     `slack_ok: true` for any `say` that returns, even `{ ok: false }`.
-//   - A Slack rate-limit error raised while loading the thread has no numeric
-//     status, so `classifyErrorClass` reports `unknown_error`, not
-//     `rate_limit`. The suite asserts the shipped mapping.
+//   - `ALLOWED_PROPERTY_KEYS` is exported, so the suite asserts against the
+//     shipped list rather than a copy read from source text.
+//   - A rejected reply is a `say` that resolves `{ ok: false }`: the handler
+//     records `slack_ok: false` and does not throw.
+//   - A Slack rate-limit error raised while loading the thread carries
+//     `slack_webapi_rate_limited_error` and no numeric status, so
+//     `classifyErrorClass` reports `rate_limit`.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import test, { after, before, beforeEach } from 'node:test';
 
@@ -32,24 +31,11 @@ import test, { after, before, beforeEach } from 'node:test';
 // key keeps the module importable. Every test injects its own `complete`.
 process.env.OPENAI_API_KEY ??= 'test-key';
 
-const { ANALYTICS_EVENTS, sanitizeProperties } = await import('../src/services/analytics.js');
+const { ALLOWED_PROPERTY_KEYS, ANALYTICS_EVENTS, sanitizeProperties } = await import(
+  '../src/services/analytics.js'
+);
 const { FALLBACK_REPLY } = await import('../src/services/openAiClient.js');
 const { registerMessageHandler } = await import('../src/handlers/messageHandler.js');
-
-const ANALYTICS_SOURCE = readFileSync(
-  new URL('../src/services/analytics.js', import.meta.url),
-  'utf8'
-);
-const ALLOWED_LIST_MATCH = ANALYTICS_SOURCE.match(/const ALLOWED_PROPERTY_KEYS = \[([\s\S]*?)\];/);
-
-if (!ALLOWED_LIST_MATCH) {
-  throw new Error('could not read ALLOWED_PROPERTY_KEYS from src/services/analytics.js');
-}
-
-// The shipped allow-list, read from source because the module does not export it.
-const ALLOWED_PROPERTY_KEYS = [...ALLOWED_LIST_MATCH[1].matchAll(/'([a-z_]+)'/g)].map(
-  (match) => match[1]
-);
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const USER_KEY = /^[0-9a-f]{32}$/;
@@ -157,11 +143,7 @@ function harness({ complete = async () => 'assistant reply', replies, sayMode = 
       say: async (reply) => {
         said.push(reply);
 
-        if (sayMode === 'throw') {
-          throw Object.assign(new Error('slack api rejected the reply'), {
-            name: 'slack_webapi_platform_error'
-          });
-        }
+        if (sayMode === 'ok_false') return { ok: false };
 
         return { ok: true };
       },
@@ -180,7 +162,7 @@ function harness({ complete = async () => 'assistant reply', replies, sayMode = 
  *   fallback     - model returns the fallback sentence
  *   model_error  - completion throws a TimeoutError
  *   context_error- conversations.replies throws a Slack rate-limit error
- *   reply_error  - Slack rejects the reply, so the error reply also fails
+ *   reply_error  - Slack answers `{ ok: false }`, so the reply was not delivered
  */
 async function attempt({ ts, kind = 'ok', latency = 100, ...payload } = {}) {
   const complete = async () => {
@@ -195,10 +177,10 @@ async function attempt({ ts, kind = 'ok', latency = 100, ...payload } = {}) {
   const replies =
     kind === 'context_error'
       ? Object.assign(new Error('slack conversations.replies was rate limited'), {
-          name: 'slack_webapi_rate_limited_error'
+          code: 'slack_webapi_rate_limited_error'
         })
       : undefined;
-  const sayMode = kind === 'reply_error' ? 'throw' : 'ok';
+  const sayMode = kind === 'reply_error' ? 'ok_false' : 'ok';
 
   const { run } = harness({ complete, replies, sayMode });
 
@@ -489,7 +471,7 @@ test('the sink never receives text, ids, tokens or a key outside the allow-list'
   const rows = await settle(4);
 
   assert.equal(rows.length, 4);
-  assert.ok(ALLOWED_PROPERTY_KEYS.length > 0, 'the allow-list was read from source');
+  assert.ok(ALLOWED_PROPERTY_KEYS.length > 0, 'the allow-list is exported');
 
   for (const row of rows) {
     for (const key of Object.keys(row.properties)) {
@@ -557,10 +539,13 @@ test('the five KPIs compute from what the sink received', async () => {
     flag: 'small sample'
   });
 
+  // Only the two thrown failures reach a catch block: the thread-read rate limit
+  // and the model timeout. A `{ ok: false }` reply is recorded on `reply_posted`,
+  // not as a thrown handler failure.
   assert.deepEqual(errorRate(rows, day), {
-    numerator: 3,
+    numerator: 2,
     denominator: 6,
-    value: '50.0%',
+    value: '33.3%',
     flag: 'small sample'
   });
 
@@ -580,14 +565,15 @@ test('the five KPIs compute from what the sink received', async () => {
   assert.ok(rows.length > messagesHandled(rows, day));
 
   // The error cohort is bounded, and no raw error message reaches the sink.
-  // Shipped mapping: a Slack rate-limit error on the thread read has no numeric
-  // status, so classifyErrorClass reports `unknown_error`, not `rate_limit`.
+  // A Slack rate-limit error on the thread read carries
+  // `slack_webapi_rate_limited_error` and no numeric status, so it is still
+  // classified as `rate_limit` rather than `unknown_error`.
   const failureClasses = rows
     .filter((row) => row.event === EVENT.failed)
     .map((row) => row.properties.error_class)
     .sort();
 
-  assert.deepEqual(failureClasses, ['slack_error', 'timeout', 'unknown_error']);
+  assert.deepEqual(failureClasses, ['rate_limit', 'timeout']);
   assert.equal(JSON.stringify(rows).includes('upstream timed out'), false);
   assert.equal(JSON.stringify(rows).includes('rate limited'), false);
 });

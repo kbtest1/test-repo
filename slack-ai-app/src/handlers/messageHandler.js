@@ -165,7 +165,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       });
 
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
-      await say({
+      const posted = await say({
         text: responseText,
         thread_ts: threadTs
       });
@@ -173,7 +173,8 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
         outcome: outcomeOf(responseText),
-        slack_ok: true,
+        // `say` may return no payload, so undefined counts as delivered; `ok: false` is a failure.
+        slack_ok: posted?.ok ?? true,
         latency_ms: Date.now() - startedAt
       });
     } catch (error) {
@@ -245,12 +246,13 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       });
 
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
-      await respond({ text: responseText, response_type: 'in_channel' });
+      const posted = await respond({ text: responseText, response_type: 'in_channel' });
 
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
         outcome: outcomeOf(responseText),
-        slack_ok: true,
+        // `respond` may return no payload, so undefined counts as delivered; `ok: false` is a failure.
+        slack_ok: posted?.ok ?? true,
         latency_ms: Date.now() - startedAt
       });
     } catch (error) {
