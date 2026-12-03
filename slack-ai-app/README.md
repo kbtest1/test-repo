@@ -140,11 +140,11 @@ The repository ships a production `Dockerfile` for this app. It installs product
 
 ### Node version constraint
 
-Node **24.22.3** is required, and both the `Dockerfile` and `.nvmrc` pin that version. `@slack/bolt` 3.x is a CommonJS package that Node exposes to ES module importers only from version 24. Node 20 and Node 22 fail at startup with `SyntaxError: Named export 'App' not found`.
+The `Dockerfile` and `.nvmrc` pin Node **24.22.3** so that builds are reproducible: it is the version the lockfile was generated with. `@slack/bolt` 5.1.0 also runs on Node 22.23.5, and the test suite passes on both versions. Node 20 is outside the supported range, because `package.json` requires Node 22 or newer.
 
 ### Required environment variables
 
-The app exits at startup when a required variable is missing:
+The app checks the environment before it loads any third-party module:
 
 - `SLACK_BOT_TOKEN` – bot token (`xoxb-...`)
 - `SLACK_SIGNING_SECRET` – app signing secret
@@ -152,6 +152,10 @@ The app exits at startup when a required variable is missing:
 - `OPENAI_API_KEY` – OpenAI API key
 
 Optional: `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` (see the health endpoint below).
+
+A run with a missing variable prints every missing variable name and exits with code 1.
+
+A run with dummy values for all four variables does not exit immediately. Bolt 5 retries the Socket Mode connection instead of exiting, so stop the container yourself. When Slack answers and rejects the credentials, the run ends with code 1 and `invalid_auth`.
 
 Pass the variables at run time. Do not bake them into the image.
 

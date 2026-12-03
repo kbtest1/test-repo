@@ -1,6 +1,7 @@
 # Production image for the Slack AI Assistant (Socket Mode worker).
-# Node 24 is required: @slack/bolt 3.x is CommonJS, and only Node 24 exposes its
-# named exports to ESM importers. Node 20 and Node 22 fail at import time.
+# Node is pinned to 24.22.3 so that builds are reproducible: it is the version
+# the lockfile was generated with. @slack/bolt 5.1.0 also runs on Node 22.23.5,
+# and the test suite passes on both versions.
 FROM node:24.22.3-bookworm-slim
 
 ENV NODE_ENV=production
