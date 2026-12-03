@@ -24,6 +24,7 @@ slack-ai-app/
 │       ├── analytics.js
 │       └── openAiClient.js
 ├── scripts
+│   ├── proof-analytics-kpis.mjs
 │   └── verify-analytics.mjs
 └── test
     ├── analytics.test.js
@@ -125,6 +126,60 @@ npm test
 ```
 
 The tests run offline: each test injects its own `complete` function and replaces the analytics transport with a recorder, so no request leaves the machine.
+
+## End-to-end KPI proof
+
+`npm run proof:kpis` proves the whole measurement chain on one machine: the
+shipped message handler, the shipped analytics client, a stub capture endpoint,
+a SQLite store shaped like a PostHog export, and the five statements of
+`docs/analytics/kpi-queries.sql` run unchanged. It needs no analytics provider
+and no merged branch.
+
+The run sends single-run synthetic traffic. Six message attempts go through the
+real handler with an injected model and an injected Slack client: two posted
+answers, one answer that Slack rejects, one fallback sentence, one model failure
+and one thread-read failure. A seventh call repeats the first message as a Slack
+redelivery, and it must add no event.
+
+The script starts a stub endpoint on `127.0.0.1` and appends every raw capture
+body to `.proof-out/capture.ndjson`. It then loads that file into a table shaped
+like a PostHog export and creates the `events` view the KPI queries expect. It
+prints one line per KPI:
+
+```
+M1 6
+M2 33.3%
+M3 p50 200 p95 300 n=3
+M4 33.3%
+M5 25.0%
+```
+
+Two mutation controls must change the M1 count, or the run exits non-zero.
+Removing the `request_id` dedupe changes 6 to 10 handled rows. Removing the
+test-traffic guard after one `TTEST` row is injected changes 6 to 7.
+
+Mapping from the export to the view: `event` becomes `event_name`, `timestamp`
+becomes `ts`, and every query column comes from
+`json_extract(properties, '$.<column>')`. `user_key` is `properties.user_key`,
+with a fallback to the part of `distinct_id` after `:`, the shipped separator.
+The export's own `team_id` column is a PostHog project id, so the view never
+reads it; the product `team_id` comes from `properties.team_id`.
+
+`slack_ok` and `thread_reply` are JSON booleans. SQLite stores them as 0 and 1,
+so the view maps them back to the text `true`/`false` that Postgres returns for
+a boolean column. Without that mapping the `CAST(... AS TEXT) = 'true'` test in
+M2 cannot pass.
+
+Run it from the app directory after one dependency install:
+
+```bash
+cd slack-ai-app
+npm install
+npm run proof:kpis
+```
+
+The numbers describe this synthetic single run only. They are not production
+measurements.
 
 ## Extending the App
 
