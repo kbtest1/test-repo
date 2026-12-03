@@ -24,3 +24,9 @@ For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and
 ## website
 
 - If `website/index.html` exists, follow `website/README.md` and serve `website/` as the site root with `npx serve website` at the repository root, so the relative links in `website/index.html` resolve. The site has no `package.json`.
+
+## If an instruction here is wrong
+
+If a command in this file fails, or a path it names does not exist, and the working tree is at the commit the instruction was written for, report it.
+When your session has the `report_instruction_issue` tool, call it with `instruction_type` `repo_instruction_file`, `source` `AGENTS.md`, and `repo_id` `github.com/kbtest1/test-repo`; include the file path, the line, the command that failed, and the observed output.
+If your session has no such tool, tell the user instead. File one report per wrong instruction. Do not rewrite `AGENTS.md` unless the task asks for it.
