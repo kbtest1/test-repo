@@ -48,7 +48,17 @@ jobs:
           done
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            # A committed lockfile must stay in sync with package.json. `npm ci`
+            # fails on drift; `npm install` would silently rewrite the lockfile.
+            npm ci --no-audit --no-fund
+          else
+            # No lockfile yet (it arrives with the dependency-refresh PR). Do not
+            # write one: an untracked lockfile blocks the next branch merge.
+            npm install --package-lock=false --no-audit --no-fund
+          fi
 
       - name: Run unit tests
         run: |
