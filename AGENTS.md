@@ -19,7 +19,7 @@ For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and
 
 - Setup, scripts, and environment variables: `slack-ai-app/README.md` and `slack-ai-app/.env.example`. The code in `slack-ai-app/src/` reads `PORT` (default `3000`) and `NODE_ENV`; set every variable the code reads, including any that `.env.example` omits.
 - `npm start` runs `node src/index.js`; `npm run dev` runs the same file under `nodemon`. The entry point is `slack-ai-app/src/index.js`.
-- If `npm start` exits with code 1, read the first error line. A `SyntaxError: Named export 'App' not found` means `slack-ai-app/package.json` sets `"type": "module"` and its `@slack/bolt` range is on the CommonJS 3.x line; `npm run dev` shows the same error while `nodemon` keeps watching. Report it; fix it only in a task about the Slack app.
+- If `npm start` exits with code 1, read the first error line. A `SyntaxError: Named export 'App' not found` means the installed `@slack/bolt` is a 3.x (CommonJS) release while `slack-ai-app/package.json` sets `"type": "module"`; read the installed version from `slack-ai-app/node_modules/@slack/bolt/package.json`. `npm run dev` shows the same error while `nodemon` keeps watching. Report it; fix it only in a task about the Slack app.
 
 ## website
 
