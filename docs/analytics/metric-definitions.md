@@ -12,8 +12,22 @@ names, properties, and line numbers are taken from #31's head `2a44f18`.
 
 ## Conventions
 
-- **Day boundary:** UTC calendar day. A daily report for 2026-11-26 covers
-  `2026-11-26T00:00:00Z` to `2026-11-26T23:59:59Z`.
+- **Day boundary:** UTC calendar day, and an attempt belongs to the day of its
+  start event, `message_received` for a message and `ask_ai_command_invoked` for
+  /ask-ai, so an attempt that crosses midnight counts on its start day; a daily
+  report for 2026-11-26 covers `2026-11-26T00:00:00Z` to
+  `2026-11-26T23:59:59.999Z`.
+- **Reporting window:** a KPI day is the UTC calendar day, so a report must
+  label the UTC day it covers. A report that labels a UTC bucket as an Eastern
+  day would move every attempt between 19:00 and 24:00 Eastern into the next
+  bucket, so quote the UTC day in the label and in the comparison. A day is
+  final once every attempt that started on it has ended, so republish the last
+  day after that; an attempt still in flight is absent from its day.
+- **Rejected option, Eastern day windows:** rejected because an Eastern day
+  needs a different half-open UTC interval for each date, `04:00Z` to `04:00Z`
+  under daylight saving and `05:00Z` to `05:00Z` outside it, so the window would
+  disagree with the UTC `ts` of every stored event and would need a timezone
+  conversion on every read.
 - **Counting unit:** one attempt per `request_id`, a v4 UUID minted per handler
   attempt and shared by that attempt's events. Counts are distinct, not raw
   event rows, so a retried delivery cannot double count.
@@ -71,10 +85,10 @@ prints `PASS`.
 | Numerator | Count of distinct `request_id` values that reached at least one of `model_completion_finished`, `reply_posted`, or `handler_failed`, with `source = message`. |
 | Denominator | Not applicable. This is a count metric, not a ratio. |
 | Cohort | All channels where the app is a member, excluding test channels. Report total, plus a split by `channel_type` (`channel`, `group`, `dm`) and by `thread_reply`. |
-| Reporting window | Daily, compared with the trailing 7-day median for the same weekday. |
+| Reporting window | Daily. M1 returns that day's count and nothing else. The report computes the prior-day and trailing 7-day baselines from the same daily series; the median for the same weekday is a report-layer comparison over earlier daily values, not a number M1 returns. |
 | Source of truth today | None. Nothing is emitted on `main`; Slack message history shows messages the bot posted, which is a lower bound only: a skipped message, a failed attempt, and a failed error reply all leave no bot message. |
 | Source of truth after instrumentation | Event store, `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = message`, deduplicated on `request_id`. |
-| Notes | Do not substitute raw Slack message volume. The subtype filter drops edits, joins, and other non-`bot_message` subtypes, so raw volume overstates handled messages. The code emits no event for a skipped message, so the size of that drop cannot be measured from analytics. |
+| Notes | Do not substitute raw Slack message volume. The subtype filter drops edits, joins, and other non-`bot_message` subtypes, so raw volume overstates handled messages. The code emits no event for a skipped message, so the size of that drop cannot be measured from analytics. An attempt is dated by its `message_received` event, so a reply posted after UTC midnight stays on its start day; an attempt with no `message_received` row falls back to the earliest day among its own counted events. |
 
 ## M2 — Reply success rate
 
@@ -97,7 +111,7 @@ prints `PASS`.
 | Numerator | Not applicable. This is a distribution metric. The sample size is the number of qualifying calls in the window and must be reported with the percentiles. |
 | Denominator | Not applicable. Report `n` (qualifying calls) for every percentile. |
 | Cohort | Split by `model`, by `source` (`message`, `slash_command`), and by `context_message_count` bucket (0 for `/ask-ai`, then 1-5, 6-20, 21+; the message path reads at least one message because `inclusive: true` is set at `handlers/messageHandler.js:142`). |
-| Reporting window | 7-day rolling, reported each day, with the daily p50 and p95. |
+| Reporting window | Two rows per day and split, told apart by the `window_kind` column. `daily` holds that day's own p50 and p95. `7-day` holds the rolling window that ends on that day: the day plus up to six days before it that have data, so early days carry a shorter window. `calls` is the sample size `n` of the row it is on, and the two windows usually differ in `n`, so report each percentile with the `n` from its own row. |
 | Source of truth today | None. No timestamps are recorded around the call on `main`, and the OpenAI dashboard reports usage and tokens for the account, not per-request latency tied to a Slack message. |
 | Source of truth after instrumentation | Event store, percentile of `latency_ms` on `model_completion_finished` where `outcome = ok` and `source` is `message` or `slash_command`. Both journeys emit the same event name. |
 | Notes | Measure on the server, not in Slack. Slack's own delivery time is not model latency. There is no provider request id in the allow-list, so a slow tail cannot be tied to a provider request through events. End-to-end latency (attempt start to reply posted) is the `latency_ms` on `reply_posted`; report it as a separate number. |
