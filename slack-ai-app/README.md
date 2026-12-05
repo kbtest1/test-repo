@@ -135,11 +135,13 @@ a SQLite store shaped like a PostHog export, and the five statements of
 `docs/analytics/kpi-queries.sql` run unchanged. It needs no analytics provider
 and no merged branch.
 
-The run sends single-run synthetic traffic. Six message attempts go through the
-real handler with an injected model and an injected Slack client: two posted
-answers, one answer that Slack rejects, one fallback sentence, one model failure
-and one thread-read failure. A seventh call repeats the first message as a Slack
-redelivery, and it must add no event.
+The run sends single-run synthetic traffic. Seven attempts go through the real
+handler with an injected model and an injected Slack client: two posted answers,
+one answer that Slack rejects, one fallback sentence, one model failure, one
+thread-read failure, and one model failure that crosses UTC midnight. That last
+attempt is received at `2026-12-01T23:59:50Z` and fails at `2026-12-02T00:00:02Z`,
+so it must count on `2026-12-01` and add no row for `2026-12-02`. An eighth call
+repeats the first message as a Slack redelivery, and it must add no event.
 
 The script starts a stub endpoint on `127.0.0.1` and appends every raw capture
 body to `.proof-out/capture.ndjson`. It then loads that file into a table shaped
@@ -154,6 +156,12 @@ M3 daily p50 200 p95 300 n=3
 M4 33.3%
 M5 25.0%
 ```
+
+The script prints one `CHECK <name> pass|fail` line per assertion and exits
+non-zero when any check fails. Two of those checks pin the day boundary:
+`midnight_start_day` requires M1 to count the crossing attempt on `2026-12-01`
+and to add no `2026-12-02` row, and `m3_daily` requires M3 to return both a
+`daily` and a `7-day` row with `calls` equal to each window's own sample size.
 
 Two mutation controls must change the M1 count, or the run exits non-zero.
 Removing the `request_id` dedupe changes 6 to 10 handled rows. Removing the

@@ -555,7 +555,11 @@ async function main() {
       Number(m4Start?.error_rate_pct) === 100 &&
       m1Next === undefined &&
       kpi.M1 === 6,
-    `the crossing attempt has events on ${[...crossingDays].sort().join(' and ')}, counts on ${START_DAY} (M1 1, M4 100.0%) and adds no row for ${NEXT_DAY}; ${DAY} stays at M1 ${kpi.M1}`
+    // Report the observed numbers, not the expected ones, so a failure says
+    // where the attempt actually landed instead of restating the target.
+    `the crossing attempt has events on ${[...crossingDays].sort().join(' and ') || 'none'}; ` +
+      `${START_DAY} M1 ${show(m1Start?.messages_handled)} M4 ${formatRate(m4Start?.error_rate_pct)}, ` +
+      `${NEXT_DAY} M1 ${show(m1Next?.messages_handled)}; ${DAY} M1 ${show(kpi.M1)}`
   );
   check(
     'control_dedupe',
@@ -635,6 +639,10 @@ function formatRate(value) {
 
 function pick(rows, predicate) {
   return rows.find(predicate);
+}
+
+function show(value) {
+  return value === null || value === undefined ? 'none' : String(value);
 }
 
 /**
