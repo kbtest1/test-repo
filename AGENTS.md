@@ -4,23 +4,23 @@ This repository holds unrelated projects and leftover placeholder files at the r
 
 | Part | What it is | Command |
 | --- | --- | --- |
-| `slack-ai-app/` | Slack Bolt bot in Node ESM that answers with OpenAI | `cd slack-ai-app` then `npm ci` if `package-lock.json` exists there, otherwise `npm install --package-lock=false` |
+| `slack-ai-app/` | Slack Bolt bot in Node ESM that answers with OpenAI | `cd slack-ai-app` then `npm ci` when `package-lock.json` is tracked there, otherwise `npm install --package-lock=false` |
 | `website/` (if present) | Static event site, no build step | `npx serve website` at the repository root |
 
-For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and `.github/workflows/`; do not assume either exists. On 2026-12-05 `main` has no `.github/workflows/` directory, and `slack-ai-app` has only `start` and `dev`, so `npm test` exits 1 with `Missing script: "test"`.
+For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and `.github/workflows/`; do not assume either exists. Inside `slack-ai-app`, `npm test` runs the tests when the scripts hold `test`, and exits 1 with `Missing script: "test"` when they hold only `start` and `dev`. Measured 2026-12-05 at `main` `b55a463` on Node 22.23.5: the repository has no `.github/workflows/` directory and `slack-ai-app` has only `start` and `dev`. When the tree holds `.github/workflows/ci.yml` instead, the dependency refresh has landed: run `npm ci` and then `npm test` in `slack-ai-app`; 27 tests pass.
 
 ## Root placeholders
 
 - `app.js` contains one newline and no code.
-- `package-lock.json` is an empty lockfile. Run npm only in a directory that holds the `package.json` you are changing; `npm install` and `npm ci` fail with `ENOENT ... package.json` where there is none. `npm install` still rewrites the `name` field in this tracked file, so run `git checkout -- package-lock.json` after a stray run.
+- `package-lock.json` is an empty lockfile stub and the repository root holds no `package.json`. Run npm only in a directory that holds the `package.json` you are changing; `npm install`, `npm ci`, and `npm test` fail with `ENOENT ... package.json` at the root. `npm install` still rewrites the `name` field in this tracked file, so run `git checkout -- package-lock.json` after a stray run.
 - `README.md` holds placeholder or overview text, not instructions.
 
 ## slack-ai-app
 
-- `npm install` in `slack-ai-app` writes an untracked `slack-ai-app/package-lock.json`, and a later merge of a branch that adds that path aborts with `untracked working tree files would be overwritten by merge`. `npm ci` works only when that lockfile is tracked; on `main` it exits 1 with `EUSAGE ... can only install with an existing package-lock.json`. Use `npm install --package-lock=false` while the file is absent, and remove the untracked file before a merge.
+- Run `git ls-files slack-ai-app/package-lock.json` before you install. A printed path means the lockfile is tracked: use `npm ci`. No output means the lockfile is absent, as measured 2026-12-05 at `main` `b55a463`: `npm install` writes an untracked `slack-ai-app/package-lock.json`, `npm ci` exits 1 with `EUSAGE ... can only install with an existing package-lock.json`, and a later merge of a branch that adds that path aborts with `untracked working tree files would be overwritten by merge`. Then use `npm install --package-lock=false` and remove the untracked file before a merge.
 - Setup, scripts, and environment variables: `slack-ai-app/README.md` and `slack-ai-app/.env.example`. The code in `slack-ai-app/src/` reads `PORT` (default `3000`) and `NODE_ENV`; set every variable the code reads, including any that `.env.example` omits.
 - `npm start` runs `node src/index.js`; `npm run dev` runs the same file under `nodemon`. The entry point is `slack-ai-app/src/index.js`.
-- If `npm start` exits with code 1, read the first error line. A `SyntaxError: Named export 'App' not found` means the installed `@slack/bolt` is a 3.x (CommonJS) release while `slack-ai-app/package.json` sets `"type": "module"`; read the installed version from `slack-ai-app/node_modules/@slack/bolt/package.json`. Measured 2026-12-05 on Node 22.23.5 with `@slack/bolt` 3.22.0, the version `^3.17.1` resolves today: the error appears. The error depends on the installed Bolt major and on the Node version, so read the version file instead of waiting for the error. `npm run dev` shows the same error while `nodemon` keeps watching. Report it; fix it only in a task about the Slack app.
+- If `npm start` exits with code 1, read the first error line, then read the installed `@slack/bolt` version from `slack-ai-app/node_modules/@slack/bolt/package.json`. A first line `Missing required environment variables: ...` means the code checks configuration at startup, as measured 2026-12-05 with the dependency refresh landed and `@slack/bolt` 5.1.0: copy `slack-ai-app/.env.example` to `slack-ai-app/.env`, fill every variable the message names, and run again. A first line `SyntaxError: Named export 'App' not found` means the installed `@slack/bolt` is a 3.x (CommonJS) release while `slack-ai-app/package.json` sets `"type": "module"`; measured 2026-12-05 at `main` `b55a463` on Node 22.23.5, the range `^3.17.1` resolves to `@slack/bolt` 3.22.0 and the error appears. `npm run dev` shows the same error while `nodemon` keeps watching. Report it; fix it only in a task about the Slack app.
 
 ## website
 
