@@ -12,13 +12,14 @@
 -- `ts` is ISO-8601 UTC text, so `substr(ts, 1, 10)` is the UTC calendar day and
 -- string order is time order.
 --
--- Day attribution: every query dates an attempt by its `message_received` event,
--- not by the last event it emitted, so an attempt that starts before UTC
--- midnight and finishes after it counts on its start day. Each query builds a
--- `started` CTE with one start day per `request_id` and joins it to the attempt
--- rows. An attempt with no `message_received` row (a /ask-ai command, or a store
--- that predates the event) falls back to the earliest day among its own counted
--- events.
+-- Day attribution: every query dates an attempt by its start event, not by the
+-- last event it emitted, so an attempt that starts before UTC midnight and
+-- finishes after it counts on its start day. The start event is
+-- `message_received` for a message and `ask_ai_command_invoked` for a /ask-ai
+-- command. Each query builds a `started` CTE with one start day per
+-- `request_id` and joins it to the attempt rows. An attempt with neither event
+-- (a store that predates them) falls back to the earliest day among its own
+-- counted events.
 --
 -- Every query drops test traffic with the same guard. The app drops ids in
 -- ANALYTICS_TEST_CHANNEL_IDS and ANALYTICS_TEST_USER_IDS before it sends, so the
@@ -52,7 +53,7 @@ eligible AS (
 started AS (
     SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
-    WHERE event_name = 'message_received'
+    WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
     GROUP BY request_id
 ),
 handled AS (
@@ -108,7 +109,7 @@ eligible AS (
 started AS (
     SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
-    WHERE event_name = 'message_received'
+    WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
     GROUP BY request_id
 ),
 attempts AS (
@@ -197,8 +198,8 @@ ORDER BY 1, 2, 3;
 -- Window: 7-day rolling, with the daily value as the last row of the series.
 -- Splits: source, model, context_message_count bucket (0 for /ask-ai, then
 -- 1-5, 6-20, 21+).
--- Day: the day of the attempt's message_received event when it has one; a
--- /ask-ai attempt has no message_received row, so its own completion dates it.
+-- Day: the day of the attempt's start event, message_received or
+-- ask_ai_command_invoked, so a /ask-ai call is dated by its invocation.
 -- Dialect: Postgres may use percentile_disc(0.5) and percentile_disc(0.95);
 -- ClickHouse uses quantile(0.5)(latency_ms) and quantile(0.95)(latency_ms).
 WITH test_traffic AS (
@@ -215,7 +216,7 @@ eligible AS (
 started AS (
     SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
-    WHERE event_name = 'message_received'
+    WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
     GROUP BY request_id
 ),
 calls AS (
@@ -310,9 +311,10 @@ ORDER BY 1, 2, 3, 4;
 -- Splits: source, error_class, failed_step, channel_type. The last three splits
 -- count message-journey failures against the M1 denominator; repeat the pattern
 -- with source = slash_command for the command journey.
--- Day: the day of the attempt's message_received event, so a failure after UTC
--- midnight stays on the day of the message that failed. A /ask-ai attempt has no
--- message_received row, so its own ask_ai_command_invoked row dates it.
+-- Day: the day of the attempt's start event, message_received or
+-- ask_ai_command_invoked, so a failure after UTC midnight stays on the day of
+-- the message or command that failed, and a /ask-ai failure keeps the same day
+-- as its denominator.
 -- Dialect: ClickHouse uses toDate(ts); Postgres and ClickHouse both keep the same
 -- join, so no substitution is needed beyond the day bucket.
 WITH test_traffic AS (
@@ -329,7 +331,7 @@ eligible AS (
 started AS (
     SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
-    WHERE event_name = 'message_received'
+    WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
     GROUP BY request_id
 ),
 message_attempts AS (
@@ -412,8 +414,8 @@ ORDER BY 1, 2, 3;
 -- outcome = fallback. Denominator: all model_completion_finished attempts.
 -- Window: daily with the 7-day rolling value. Splits: total, model, source,
 -- context_message_count bucket.
--- Day: the day of the attempt's message_received event when it has one; a
--- /ask-ai attempt has no message_received row, so its own completion dates it.
+-- Day: the day of the attempt's start event, message_received or
+-- ask_ai_command_invoked, so a /ask-ai call is dated by its invocation.
 -- Dialect: Postgres may use RANGE BETWEEN INTERVAL '6 days' PRECEDING; ClickHouse
 -- uses quantile-free sums over toDate(ts) with a 7-day range.
 WITH test_traffic AS (
@@ -430,7 +432,7 @@ eligible AS (
 started AS (
     SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
-    WHERE event_name = 'message_received'
+    WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
     GROUP BY request_id
 ),
 calls AS (

@@ -13,13 +13,16 @@ names, properties, and line numbers are taken from #31's head `2a44f18`.
 ## Conventions
 
 - **Day boundary:** UTC calendar day, and an attempt belongs to the day of its
-  `message_received` event, so an attempt that crosses midnight counts on its
-  start day; a daily report for 2026-11-26 covers `2026-11-26T00:00:00Z` to
-  `2026-11-26T23:59:59Z`.
+  start event, `message_received` for a message and `ask_ai_command_invoked` for
+  /ask-ai, so an attempt that crosses midnight counts on its start day; a daily
+  report for 2026-11-26 covers `2026-11-26T00:00:00Z` to
+  `2026-11-26T23:59:59.999Z`.
 - **Reporting window:** a KPI day is the UTC calendar day, so a report must
   label the UTC day it covers. A report that labels a UTC bucket as an Eastern
   day would move every attempt between 19:00 and 24:00 Eastern into the next
-  bucket, so quote the UTC day in the label and in the comparison.
+  bucket, so quote the UTC day in the label and in the comparison. A day is
+  final once every attempt that started on it has ended, so republish the last
+  day after that; an attempt still in flight is absent from its day.
 - **Rejected option, Eastern day windows:** rejected because an Eastern day
   needs a different half-open UTC interval for each date, `04:00Z` to `04:00Z`
   under daylight saving and `05:00Z` to `05:00Z` outside it, so the window would

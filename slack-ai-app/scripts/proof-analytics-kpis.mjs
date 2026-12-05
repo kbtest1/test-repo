@@ -517,13 +517,31 @@ async function main() {
   check('m5', Number(kpi.M5) === 25, `M5 ${formatRate(kpi.M5)}`);
 
   const m1Next = pick(m1Rows, (row) => row.split === 'total' && row.day === NEXT_DAY);
+
+  // Prove the probe really crossed midnight: its own captured events must carry
+  // two different UTC days. Without this, a handler that stopped advancing the
+  // clock could leave all three events on START_DAY and still satisfy the KPI
+  // assertions below.
+  const crossingReceived = captured.filter(
+    (row) => row.event === 'message_received' && String(row.timestamp).startsWith(START_DAY)
+  );
+  const crossingRequestId = crossingReceived[0]?.properties?.request_id;
+  const crossingDays = new Set(
+    captured
+      .filter((row) => row.properties?.request_id === crossingRequestId)
+      .map((row) => String(row.timestamp).slice(0, 10))
+  );
+
   check(
     'midnight_start_day',
-    m1Start?.messages_handled === 1 &&
+    crossingDays.size === 2 &&
+      crossingDays.has(START_DAY) &&
+      crossingDays.has(NEXT_DAY) &&
+      m1Start?.messages_handled === 1 &&
       Number(m4Start?.error_rate_pct) === 100 &&
       m1Next === undefined &&
       kpi.M1 === 6,
-    `the crossing attempt counts on ${START_DAY} (M1 1, M4 100.0%) and adds no row for ${NEXT_DAY}; ${DAY} stays at M1 ${kpi.M1}`
+    `the crossing attempt has events on ${[...crossingDays].sort().join(' and ')}, counts on ${START_DAY} (M1 1, M4 100.0%) and adds no row for ${NEXT_DAY}; ${DAY} stays at M1 ${kpi.M1}`
   );
   check(
     'control_dedupe',

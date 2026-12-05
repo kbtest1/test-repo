@@ -11,12 +11,13 @@
 -- Expected values: M1 = 6, M2 = 2/6 = 33.3%, M3 p50 = 200 ms and p95 = 300 ms
 -- with n = 3, M4 = 2/6 = 33.3%, M5 = 1/4 = 25.0%.
 --
--- The file then adds two attempts that cross UTC midnight: one received at
--- 2026-11-29T23:59:50Z and answered at 2026-11-30T00:00:02Z, and one received at
--- 2026-11-29T23:59:55Z and failed at 2026-11-30T00:00:05Z. Every statement must
--- count both on their start day, 2026-11-29, and add no row for 2026-11-30.
--- Those rows are deleted at the end, so the values listed above stay as they
--- are.
+-- The file then adds three attempts that cross UTC midnight: a message received
+-- at 2026-11-29T23:59:50Z and answered at 2026-11-30T00:00:02Z, a message
+-- received at 2026-11-29T23:59:55Z and failed at 2026-11-30T00:00:05Z, and a
+-- /ask-ai command invoked at 2026-11-29T23:59:50Z and failed at
+-- 2026-11-30T00:00:05Z. Every statement must count all three on their start day,
+-- 2026-11-29, and add no row for 2026-11-30. Those rows are deleted at the end,
+-- so the values listed above stay as they are.
 
 DROP TABLE IF EXISTS events;
 
@@ -103,7 +104,7 @@ FROM (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     handled AS (
@@ -154,7 +155,7 @@ FROM (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     attempts AS (
@@ -253,7 +254,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     calls AS (
@@ -369,7 +370,7 @@ FROM (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     message_attempts AS (
@@ -466,7 +467,7 @@ FROM (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     calls AS (
@@ -577,7 +578,7 @@ FROM (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     handled AS (
@@ -612,11 +613,12 @@ WHERE q.split = 'total';
 
 DELETE FROM events WHERE request_id = '10000000-0000-4000-8000-0000000000ff';
 
--- Crossing attempts: two attempts start just before UTC midnight on 2026-11-29
--- and finish just after it on 2026-11-30. The first completes and posts after
--- midnight, the second fails while posting after midnight. Every statement
--- below must count both on their start day, 2026-11-29, and count no row at all
--- on 2026-11-30.
+-- Crossing attempts: three attempts start just before UTC midnight on the
+-- 2026-11-29 and finish just after it on 2026-11-30. The first completes and
+-- posts after midnight, the second fails while posting after midnight, and the
+-- third is a /ask-ai command that fails while posting after midnight. Every
+-- statement below must count all three on their start day, 2026-11-29, and
+-- count no row at all on 2026-11-30.
 INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, failed_step, error_class, latency_ms, duration_ms, slack_ok, thread_reply, channel_type, model, message_length_bucket, response_length_bucket, context_message_count, ts) VALUES
 ('message_received', '10000000-0000-4000-8000-000000000007', 'T01', 'k1', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, 'short', NULL, NULL, '2026-11-29T23:59:50Z'),
 ('thread_context_loaded', '10000000-0000-4000-8000-000000000007', 'T01', 'k1', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, NULL, NULL, 2, '2026-11-29T23:59:51Z'),
@@ -625,7 +627,10 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
 ('message_received', '10000000-0000-4000-8000-000000000008', 'T01', 'k2', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'true', 'dm', NULL, 'medium', NULL, NULL, '2026-11-29T23:59:55Z'),
 ('thread_context_loaded', '10000000-0000-4000-8000-000000000008', 'T01', 'k2', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'true', 'dm', NULL, NULL, NULL, 3, '2026-11-29T23:59:56Z'),
 ('model_completion_finished', '10000000-0000-4000-8000-000000000008', 'T01', 'k2', 'message', 'ok', NULL, NULL, 120, 120, NULL, 'true', 'dm', 'gpt-4o-mini', NULL, 'short', NULL, '2026-11-29T23:59:57Z'),
-('handler_failed', '10000000-0000-4000-8000-000000000008', 'T01', 'k2', 'message', NULL, 'reply_posted', 'slack_error', 13000, 13000, 'false', 'true', 'dm', NULL, NULL, NULL, NULL, '2026-11-30T00:00:08Z');
+('handler_failed', '10000000-0000-4000-8000-000000000008', 'T01', 'k2', 'message', NULL, 'reply_posted', 'slack_error', 13000, 13000, 'false', 'true', 'dm', NULL, NULL, NULL, NULL, '2026-11-30T00:00:08Z'),
+('ask_ai_command_invoked', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, NULL, NULL, NULL, '2026-11-29T23:59:50Z'),
+('model_completion_finished', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', 'ok', NULL, NULL, 140, 140, NULL, 'false', 'channel', 'gpt-4o-mini', NULL, 'short', NULL, '2026-11-29T23:59:52Z'),
+('handler_failed', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', NULL, 'reply_posted', 'slack_error', 15000, 15000, 'false', 'false', 'channel', NULL, NULL, NULL, NULL, '2026-11-30T00:00:05Z');
 
 -- M1: both attempts count on 2026-11-29, and 2026-11-30 has no row.
 WITH q AS (
@@ -643,7 +648,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     handled AS (
@@ -702,7 +707,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     attempts AS (
@@ -815,7 +820,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     calls AS (
@@ -903,10 +908,10 @@ WITH q AS (
 ),
 checks AS (
     SELECT 'crossing M3 start day p50' AS metric, 180 AS expected,
-           (SELECT q.p50_ms FROM q WHERE q.day = '2026-11-29') AS value
+           (SELECT q.p50_ms FROM q WHERE q.day = '2026-11-29' AND q.source = 'message' AND q.model = 'gpt-4o-mini') AS value
     UNION ALL
     SELECT 'crossing M3 start day window n' AS metric, 5 AS expected,
-           (SELECT q.calls FROM q WHERE q.day = '2026-11-29') AS value
+           (SELECT q.calls FROM q WHERE q.day = '2026-11-29' AND q.source = 'message' AND q.model = 'gpt-4o-mini') AS value
     UNION ALL
     SELECT 'crossing M3 next day' AS metric, 0 AS expected,
            (SELECT COUNT(*) FROM q WHERE q.day = '2026-11-30') AS value
@@ -915,8 +920,9 @@ SELECT metric, COALESCE(value, -1) AS value,
        CASE WHEN COALESCE(value, -1) = expected THEN 'PASS' ELSE 'FAIL' END AS result
 FROM checks;
 
--- M4: the failure after midnight counts against the start day, 1 error in 2
--- attempts, and 2026-11-30 has no row.
+-- M4: the message failure after midnight counts against the start day, 1 error
+-- in 2 attempts, the /ask-ai failure keeps the day of its invocation, 1 error in
+-- 1 attempt, and 2026-11-30 has no row.
 WITH q AS (
     WITH test_traffic AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
@@ -932,7 +938,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     message_attempts AS (
@@ -1016,6 +1022,15 @@ checks AS (
     SELECT 'crossing M4 start day attempts' AS metric, 2 AS expected,
            (SELECT q.attempts FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'message') AS value
     UNION ALL
+    SELECT 'crossing M4 slash start day errors' AS metric, 1 AS expected,
+           (SELECT q.errors FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'slash_command') AS value
+    UNION ALL
+    SELECT 'crossing M4 slash start day attempts' AS metric, 1 AS expected,
+           (SELECT q.attempts FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'slash_command') AS value
+    UNION ALL
+    SELECT 'crossing M4 slash start day rate' AS metric, 100 AS expected,
+           (SELECT q.error_rate_pct FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'slash_command') AS value
+    UNION ALL
     SELECT 'crossing M4 next day' AS metric, 0 AS expected,
            (SELECT COUNT(*) FROM q WHERE q.day = '2026-11-30') AS value
 )
@@ -1023,8 +1038,8 @@ SELECT metric, COALESCE(value, -1) AS value,
        CASE WHEN COALESCE(value, -1) = expected THEN 'PASS' ELSE 'FAIL' END AS result
 FROM checks;
 
--- M5: both completions are on 2026-11-29 and neither is a fallback, and
--- 2026-11-30 has no row.
+-- M5: both message completions are on 2026-11-29 and neither is a fallback,
+-- and 2026-11-30 has no row.
 WITH q AS (
     WITH test_traffic AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
@@ -1040,7 +1055,7 @@ WITH q AS (
     started AS (
         SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
-        WHERE event_name = 'message_received'
+        WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
         GROUP BY request_id
     ),
     calls AS (
@@ -1128,10 +1143,10 @@ WITH q AS (
 ),
 checks AS (
     SELECT 'crossing M5 start day calls' AS metric, 2 AS expected,
-           (SELECT q.calls FROM q WHERE q.day = '2026-11-29' AND q.split = 'total') AS value
+           (SELECT q.calls FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'message') AS value
     UNION ALL
     SELECT 'crossing M5 start day fallbacks' AS metric, 0 AS expected,
-           (SELECT q.fallbacks FROM q WHERE q.day = '2026-11-29' AND q.split = 'total') AS value
+           (SELECT q.fallbacks FROM q WHERE q.day = '2026-11-29' AND q.split = 'by_source' AND q.cohort_value = 'message') AS value
     UNION ALL
     SELECT 'crossing M5 next day' AS metric, 0 AS expected,
            (SELECT COUNT(*) FROM q WHERE q.day = '2026-11-30') AS value
@@ -1140,4 +1155,4 @@ SELECT metric, COALESCE(value, -1) AS value,
        CASE WHEN COALESCE(value, -1) = expected THEN 'PASS' ELSE 'FAIL' END AS result
 FROM checks;
 
-DELETE FROM events WHERE request_id IN ('10000000-0000-4000-8000-000000000007', '10000000-0000-4000-8000-000000000008');
+DELETE FROM events WHERE request_id IN ('10000000-0000-4000-8000-000000000007', '10000000-0000-4000-8000-000000000008', '10000000-0000-4000-8000-000000000009');
