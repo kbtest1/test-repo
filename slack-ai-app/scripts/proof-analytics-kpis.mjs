@@ -20,6 +20,10 @@
 //
 // The run is only green when both mutation controls show a changed count, so a
 // printed KPI block proves the query guards are load-bearing rather than inert.
+//
+// The run also drives one attempt across UTC midnight, so the day-attribution
+// rule is exercised end to end: the attempt must count on the day of its
+// message_received event, not on the day of its last event.
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -47,6 +51,12 @@ const TEAM_ID = 'T01';
 const SALT = 'single-run-synthetic-salt';
 const API_KEY = 'phc_single_run_synthetic';
 const DAY = '2026-11-30';
+// The boundary probe runs on the day after DAY, so it cannot reach the 7-day
+// rolling windows that DAY reports. One attempt starts just before UTC midnight
+// and fails just after it, so it must count on START_DAY and add no row to
+// NEXT_DAY.
+const START_DAY = '2026-12-01';
+const NEXT_DAY = '2026-12-02';
 
 // Markers that must never reach the capture endpoint. Each one is placed inside
 // message text, reply text or a thrown error, then searched for in the NDJSON.
@@ -153,6 +163,17 @@ const scenarios = [
     latency: 300,
     user: 'U0E',
     channel: 'G300'
+  },
+  {
+    // The boundary probe. The message arrives at 23:59:50Z on START_DAY and the
+    // failure lands at 00:00:02Z on NEXT_DAY, so the attempt has events on two
+    // UTC days. It must count on its start day.
+    label: 'model call fails across UTC midnight',
+    kind: 'model_error',
+    latency: 12_000,
+    user: 'U0F',
+    channel: 'C100',
+    at: `${START_DAY}T23:59:50.000Z`
   }
 ];
 
@@ -203,7 +224,13 @@ async function main() {
   async function runAttempt(scenario, { redeliveryOf } = {}) {
     current = scenario;
 
-    if (!redeliveryOf) advanceClock(60_000);
+    // A scenario may pin the clock to a boundary instead of stepping forward
+    // from the previous attempt; a redelivery keeps the clock where the original
+    // attempt left it.
+    if (!redeliveryOf) {
+      if (scenario.at) clockMs = Date.parse(scenario.at);
+      else advanceClock(60_000);
+    }
     sequence += 1;
 
     const ts = redeliveryOf ?? `1700000500.${String(sequence).padStart(6, '0')}`;
@@ -249,7 +276,7 @@ async function main() {
   // A Slack redelivery of the first attempt: same team, channel and ts.
   await runAttempt(scenarios[0], { redeliveryOf: deliveredTs[0] });
 
-  const expectedCaptures = 21;
+  const expectedCaptures = 24;
   const captureCount = await waitForCaptures(expectedCaptures);
 
   const unexpectedPaths = capturedPaths.filter((path) => path !== '/capture/');
@@ -354,11 +381,25 @@ async function main() {
   const m4Rows = run(queries.M4);
   const m5Rows = run(queries.M5);
 
-  const m1 = pick(m1Rows, (row) => row.split === 'total');
-  const m2 = pick(m2Rows, (row) => row.split === 'total');
-  const m4 = pick(m4Rows, (row) => row.split === 'by_source' && row.cohort_value === 'message');
-  const m5 = pick(m5Rows, (row) => row.split === 'total');
-  const m3 = m3Rows.filter((row) => row.day !== '(no data)');
+  // The run now holds two UTC days, so every pick names the day it reports.
+  const onDay = (row, day) => row.day === day;
+
+  const m1 = pick(m1Rows, (row) => row.split === 'total' && onDay(row, DAY));
+  const m2 = pick(m2Rows, (row) => row.split === 'total' && onDay(row, DAY));
+  const m4 = pick(
+    m4Rows,
+    (row) => row.split === 'by_source' && row.cohort_value === 'message' && onDay(row, DAY)
+  );
+  const m5 = pick(m5Rows, (row) => row.split === 'total' && onDay(row, DAY));
+  const m3 = m3Rows.filter((row) => row.day === DAY);
+
+  // The boundary probe: the attempt that crossed UTC midnight belongs to
+  // START_DAY for M1 and M4, and to no other day.
+  const m1Start = pick(m1Rows, (row) => row.split === 'total' && row.day === START_DAY);
+  const m4Start = pick(
+    m4Rows,
+    (row) => row.split === 'by_source' && row.cohort_value === 'message' && row.day === START_DAY
+  );
 
   const kpi = {
     M1: m1?.messages_handled ?? null,
@@ -384,7 +425,8 @@ async function main() {
   }
 
   const dedupeRows = run(dedupeRemoved);
-  const dedupeCount = pick(dedupeRows, (row) => row.split === 'total')?.messages_handled ?? null;
+  const dedupeCount =
+    pick(dedupeRows, (row) => row.split === 'total' && onDay(row, DAY))?.messages_handled ?? null;
 
   // Control 2: add one row for the configured test team. The shipped guard must
   // hide it; the same query with the guard removed must count it.
@@ -409,7 +451,9 @@ async function main() {
     PROJECT_COLUMN_VALUE
   );
 
-  const guardedCount = pick(run(m1Statement), (row) => row.split === 'total')?.messages_handled ?? null;
+  const guardedCount =
+    pick(run(m1Statement), (row) => row.split === 'total' && onDay(row, DAY))?.messages_handled ??
+    null;
 
   const guardPattern =
     /WHERE NOT EXISTS \(\s*SELECT 1 FROM test_traffic t\s*WHERE t\.team_id = e\.team_id OR t\.user_key = e\.user_key\s*\)/;
@@ -420,7 +464,8 @@ async function main() {
   }
 
   const unguardedCount =
-    pick(run(unguardedStatement), (row) => row.split === 'total')?.messages_handled ?? null;
+    pick(run(unguardedStatement), (row) => row.split === 'total' && onDay(row, DAY))
+      ?.messages_handled ?? null;
 
   // ---- evidence ------------------------------------------------------------
 
@@ -439,8 +484,8 @@ async function main() {
 
   check('captures', captureCount === expectedCaptures, `captured ${captureCount} of ${expectedCaptures}`);
   check('capture_path', unexpectedPaths.length === 0, `all ${captureCount} POSTs hit /capture/`);
-  check('attempts', requestIds.size === 6, `${requestIds.size} distinct request_id values`);
-  check('redelivery', captured.length === 21, 'the redelivered message produced no capture');
+  check('attempts', requestIds.size === 7, `${requestIds.size} distinct request_id values`);
+  check('redelivery', captured.length === 24, 'the redelivered message produced no capture');
   check(
     'no_secret_text',
     !rawNdjson.includes(SECRET_TEXT_MARKER) &&
@@ -470,6 +515,16 @@ async function main() {
   );
   check('m4', Number(kpi.M4) === 33.3, `M4 ${formatRate(kpi.M4)}`);
   check('m5', Number(kpi.M5) === 25, `M5 ${formatRate(kpi.M5)}`);
+
+  const m1Next = pick(m1Rows, (row) => row.split === 'total' && row.day === NEXT_DAY);
+  check(
+    'midnight_start_day',
+    m1Start?.messages_handled === 1 &&
+      Number(m4Start?.error_rate_pct) === 100 &&
+      m1Next === undefined &&
+      kpi.M1 === 6,
+    `the crossing attempt counts on ${START_DAY} (M1 1, M4 100.0%) and adds no row for ${NEXT_DAY}; ${DAY} stays at M1 ${kpi.M1}`
+  );
   check(
     'control_dedupe',
     dedupeCount !== guardedCount,
@@ -486,6 +541,9 @@ async function main() {
   console.log('# Analytics KPI proof: shipped handler -> stub capture -> SQLite -> kpi-queries.sql');
   console.log('# Label: single-run synthetic traffic. No provider, no merge, no production data.');
   console.log(`# Day label: ${DAY} (UTC). Capture file: ${ndjsonPath}`);
+  console.log(
+    `# Boundary probe: one attempt received ${START_DAY}T23:59:50.000Z, failed ${NEXT_DAY}T00:00:02.000Z`
+  );
   console.log(`# SQLite store: ${dbPath}`);
   console.log(
     `# Captured ${captured.length} events for ${requestIds.size} attempts (${scenarios.length + 1} handler calls, 1 redelivery dropped).`

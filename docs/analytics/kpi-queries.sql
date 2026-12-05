@@ -12,6 +12,14 @@
 -- `ts` is ISO-8601 UTC text, so `substr(ts, 1, 10)` is the UTC calendar day and
 -- string order is time order.
 --
+-- Day attribution: every query dates an attempt by its `message_received` event,
+-- not by the last event it emitted, so an attempt that starts before UTC
+-- midnight and finishes after it counts on its start day. Each query builds a
+-- `started` CTE with one start day per `request_id` and joins it to the attempt
+-- rows. An attempt with no `message_received` row (a /ask-ai command, or a store
+-- that predates the event) falls back to the earliest day among its own counted
+-- events.
+--
 -- Every query drops test traffic with the same guard. The app drops ids in
 -- ANALYTICS_TEST_CHANNEL_IDS and ANALYTICS_TEST_USER_IDS before it sends, so the
 -- guard only matters for stores that hold rows from before the lists were set:
@@ -26,6 +34,8 @@
 --
 -- Counting unit: distinct request_id with source = message. Window: daily.
 -- Splits: total, channel_type, thread_reply.
+-- Day: the day of the attempt's message_received event, so an attempt that
+-- crosses UTC midnight stays on its start day.
 -- Dialect: Postgres may use ts::date and GROUPING SETS; ClickHouse uses
 -- toDate(ts) and WITH TOTALS.
 WITH test_traffic AS (
@@ -39,13 +49,20 @@ eligible AS (
         WHERE t.team_id = e.team_id OR t.user_key = e.user_key
     )
 ),
+started AS (
+    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    FROM eligible
+    WHERE event_name = 'message_received'
+    GROUP BY request_id
+),
 handled AS (
     SELECT
         e.request_id,
-        MAX(e.day) AS day,
+        COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply
     FROM eligible e
+    LEFT JOIN started s ON s.request_id = e.request_id
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
     GROUP BY e.request_id
@@ -71,6 +88,8 @@ ORDER BY 1, 2, 3;
 -- Numerator: distinct attempts with reply_posted, outcome = ok, slack_ok true.
 -- Denominator: M1, distinct attempts. Window: 7-day rolling and the daily value.
 -- Splits: total, team_id, channel_type, thread_reply, model.
+-- Day: the day of the attempt's message_received event, so an attempt that
+-- crosses UTC midnight stays on its start day.
 -- The rolling figures sum the last seven rows of the day series; a calendar day
 -- with no attempt is absent from that series, so insert a zero day for it.
 -- Dialect: Postgres may use RANGE BETWEEN INTERVAL '6 days' PRECEDING; ClickHouse
@@ -86,10 +105,16 @@ eligible AS (
         WHERE t.team_id = e.team_id OR t.user_key = e.user_key
     )
 ),
+started AS (
+    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    FROM eligible
+    WHERE event_name = 'message_received'
+    GROUP BY request_id
+),
 attempts AS (
     SELECT
         e.request_id,
-        MAX(e.day) AS day,
+        COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.team_id) AS team_id,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -102,6 +127,7 @@ attempts AS (
                 ELSE 0
             END) AS is_success
     FROM eligible e
+    LEFT JOIN started s ON s.request_id = e.request_id
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
     GROUP BY e.request_id
@@ -171,6 +197,8 @@ ORDER BY 1, 2, 3;
 -- Window: 7-day rolling, with the daily value as the last row of the series.
 -- Splits: source, model, context_message_count bucket (0 for /ask-ai, then
 -- 1-5, 6-20, 21+).
+-- Day: the day of the attempt's message_received event when it has one; a
+-- /ask-ai attempt has no message_received row, so its own completion dates it.
 -- Dialect: Postgres may use percentile_disc(0.5) and percentile_disc(0.95);
 -- ClickHouse uses quantile(0.5)(latency_ms) and quantile(0.95)(latency_ms).
 WITH test_traffic AS (
@@ -184,10 +212,16 @@ eligible AS (
         WHERE t.team_id = e.team_id OR t.user_key = e.user_key
     )
 ),
+started AS (
+    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    FROM eligible
+    WHERE event_name = 'message_received'
+    GROUP BY request_id
+),
 calls AS (
     SELECT
         c.request_id,
-        MAX(c.day) AS day,
+        COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
         MAX(c.source) AS source,
         MAX(c.model) AS model,
         MAX(CAST(c.latency_ms AS INTEGER)) AS latency_ms,
@@ -196,6 +230,7 @@ calls AS (
     LEFT JOIN eligible ctx
            ON ctx.request_id = c.request_id
           AND ctx.event_name = 'thread_context_loaded'
+    LEFT JOIN started s ON s.request_id = c.request_id
     WHERE c.event_name = 'model_completion_finished'
       AND c.outcome = 'ok'
       AND c.source IN ('message', 'slash_command')
@@ -275,6 +310,9 @@ ORDER BY 1, 2, 3, 4;
 -- Splits: source, error_class, failed_step, channel_type. The last three splits
 -- count message-journey failures against the M1 denominator; repeat the pattern
 -- with source = slash_command for the command journey.
+-- Day: the day of the attempt's message_received event, so a failure after UTC
+-- midnight stays on the day of the message that failed. A /ask-ai attempt has no
+-- message_received row, so its own ask_ai_command_invoked row dates it.
 -- Dialect: ClickHouse uses toDate(ts); Postgres and ClickHouse both keep the same
 -- join, so no substitution is needed beyond the day bucket.
 WITH test_traffic AS (
@@ -288,15 +326,22 @@ eligible AS (
         WHERE t.team_id = e.team_id OR t.user_key = e.user_key
     )
 ),
+started AS (
+    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    FROM eligible
+    WHERE event_name = 'message_received'
+    GROUP BY request_id
+),
 message_attempts AS (
-    SELECT e.request_id, MAX(e.day) AS day
+    SELECT e.request_id, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
     FROM eligible e
+    LEFT JOIN started s ON s.request_id = e.request_id
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
     GROUP BY e.request_id
 ),
 slash_attempts AS (
-    SELECT e.request_id, MAX(e.day) AS day
+    SELECT e.request_id, MIN(e.day) AS day
     FROM eligible e
     WHERE e.event_name = 'ask_ai_command_invoked'
     GROUP BY e.request_id
@@ -304,12 +349,13 @@ slash_attempts AS (
 failures AS (
     SELECT
         e.request_id,
-        MAX(e.day) AS day,
+        COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.source) AS source,
         MAX(e.error_class) AS error_class,
         MAX(e.failed_step) AS failed_step,
         MAX(e.channel_type) AS channel_type
     FROM eligible e
+    LEFT JOIN started s ON s.request_id = e.request_id
     WHERE e.event_name = 'handler_failed'
     GROUP BY e.request_id
 ),
@@ -366,6 +412,8 @@ ORDER BY 1, 2, 3;
 -- outcome = fallback. Denominator: all model_completion_finished attempts.
 -- Window: daily with the 7-day rolling value. Splits: total, model, source,
 -- context_message_count bucket.
+-- Day: the day of the attempt's message_received event when it has one; a
+-- /ask-ai attempt has no message_received row, so its own completion dates it.
 -- Dialect: Postgres may use RANGE BETWEEN INTERVAL '6 days' PRECEDING; ClickHouse
 -- uses quantile-free sums over toDate(ts) with a 7-day range.
 WITH test_traffic AS (
@@ -379,10 +427,16 @@ eligible AS (
         WHERE t.team_id = e.team_id OR t.user_key = e.user_key
     )
 ),
+started AS (
+    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    FROM eligible
+    WHERE event_name = 'message_received'
+    GROUP BY request_id
+),
 calls AS (
     SELECT
         c.request_id,
-        MAX(c.day) AS day,
+        COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
         MAX(c.source) AS source,
         MAX(c.model) AS model,
         MAX(CASE WHEN c.outcome = 'fallback' THEN 1 ELSE 0 END) AS is_fallback,
@@ -391,6 +445,7 @@ calls AS (
     LEFT JOIN eligible ctx
            ON ctx.request_id = c.request_id
           AND ctx.event_name = 'thread_context_loaded'
+    LEFT JOIN started s ON s.request_id = c.request_id
     WHERE c.event_name = 'model_completion_finished'
     GROUP BY c.request_id
 ),
