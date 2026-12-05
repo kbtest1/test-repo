@@ -9,7 +9,13 @@
 -- not 10.
 --
 -- Expected values: M1 = 6, M2 = 2/6 = 33.3%, M3 p50 = 200 ms and p95 = 300 ms
--- with n = 3, M4 = 2/6 = 33.3%, M5 = 1/4 = 25.0%.
+-- with n = 3 in both the daily and the 7-day window, M4 = 2/6 = 33.3%,
+-- M5 = 1/4 = 25.0%.
+--
+-- M3 has six assertion branches, one per window and percentile, and SQLite
+-- rejects the wrapped `WITH q AS (<statement>)` form at that count with
+-- "VIEWs and/or subqueries nested too deep". Its two blocks therefore
+-- materialise the statement's rows in a temp table and assert against that.
 --
 -- The file then adds three attempts that cross UTC midnight: a message received
 -- at 2026-11-29T23:59:50Z and answered at 2026-11-30T00:00:02Z, a message
@@ -238,8 +244,11 @@ FROM (
 ) q
 WHERE q.split = 'total';
 
--- M3 — Model latency. Expected p50 = 200 ms, p95 = 300 ms, n = 3.
-WITH q AS (
+-- M3 — Model latency. The fixture holds one day of calls, so both windows
+-- report the same three calls: daily p50 = 200 ms, p95 = 300 ms, n = 3, and
+-- the 7-day window the same.
+DROP TABLE IF EXISTS m3_rows;
+CREATE TEMP TABLE m3_rows AS
     WITH test_traffic AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
@@ -303,30 +312,47 @@ WITH q AS (
         FROM ranked_days a
         JOIN ranked_days w ON w.rn <= a.rn AND w.rn > a.rn - 7
     ),
-    windowed AS (
-        SELECT an.anchor_day, b.source, b.model, b.context_bucket, b.latency_ms
+    samples AS (
+        SELECT
+            b.day AS label_day,
+            'daily' AS window_kind,
+            b.source,
+            b.model,
+            b.context_bucket,
+            b.latency_ms
+        FROM bucketed b
+        UNION ALL
+        SELECT
+            an.anchor_day,
+            '7-day',
+            b.source,
+            b.model,
+            b.context_bucket,
+            b.latency_ms
         FROM anchors an
         JOIN ranked_days d ON d.rn = an.window_rn
         JOIN bucketed b ON b.day = d.day
     ),
     scored AS (
         SELECT
-            w.anchor_day,
-            w.source,
-            w.model,
-            w.context_bucket,
-            w.latency_ms,
+            s.label_day,
+            s.window_kind,
+            s.source,
+            s.model,
+            s.context_bucket,
+            s.latency_ms,
             ROW_NUMBER() OVER (
-                PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
-                ORDER BY w.latency_ms
+                PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
+                ORDER BY s.latency_ms
             ) AS rn,
             COUNT(*) OVER (
-                PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
+                PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
             ) AS n
-        FROM windowed w
+        FROM samples s
     )
     SELECT
-        s.anchor_day AS day,
+        s.label_day AS day,
+        s.window_kind,
         s.source,
         s.model,
         s.context_bucket,
@@ -334,23 +360,35 @@ WITH q AS (
         MAX(CASE WHEN s.rn = (s.n + 1) / 2 THEN s.latency_ms END) AS p50_ms,
         MAX(CASE WHEN s.rn = (19 * s.n + 19) / 20 THEN s.latency_ms END) AS p95_ms
     FROM scored s
-    GROUP BY s.anchor_day, s.source, s.model, s.context_bucket, s.n
+    GROUP BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket, s.n
     UNION ALL
-    SELECT '(no data)', 'all', 'all', 'all', 0, NULL, NULL
+    SELECT '(no data)', 'none', 'all', 'all', 'all', 0, NULL, NULL
     WHERE NOT EXISTS (SELECT 1 FROM scored)
-    ORDER BY 1, 2, 3, 4
-)
-SELECT 'M3 p50' AS metric, COALESCE(MAX(q.p50_ms), -1) AS value,
-       CASE WHEN COALESCE(MAX(q.p50_ms), -1) = 200 THEN 'PASS' ELSE 'FAIL' END AS result
-FROM q
+    -- daily before 7-day: window_kind DESC, since 'daily' sorts after '7-day'.
+    ORDER BY 1, 2 DESC, 3, 4, 5;
+SELECT 'M3 daily p50' AS metric, COALESCE(MAX(p50_ms), -1) AS value,
+       CASE WHEN COALESCE(MAX(p50_ms), -1) = 200 THEN 'PASS' ELSE 'FAIL' END AS result
+FROM m3_rows WHERE window_kind = 'daily'
 UNION ALL
-SELECT 'M3 p95', COALESCE(MAX(q.p95_ms), -1),
-       CASE WHEN COALESCE(MAX(q.p95_ms), -1) = 300 THEN 'PASS' ELSE 'FAIL' END
-FROM q
+SELECT 'M3 daily p95', COALESCE(MAX(p95_ms), -1),
+       CASE WHEN COALESCE(MAX(p95_ms), -1) = 300 THEN 'PASS' ELSE 'FAIL' END
+FROM m3_rows WHERE window_kind = 'daily'
 UNION ALL
-SELECT 'M3 n', COALESCE(MAX(q.calls), -1),
-       CASE WHEN COALESCE(MAX(q.calls), -1) = 3 THEN 'PASS' ELSE 'FAIL' END
-FROM q;
+SELECT 'M3 daily n', COALESCE(MAX(calls), -1),
+       CASE WHEN COALESCE(MAX(calls), -1) = 3 THEN 'PASS' ELSE 'FAIL' END
+FROM m3_rows WHERE window_kind = 'daily'
+UNION ALL
+SELECT 'M3 7-day p50', COALESCE(MAX(p50_ms), -1),
+       CASE WHEN COALESCE(MAX(p50_ms), -1) = 200 THEN 'PASS' ELSE 'FAIL' END
+FROM m3_rows WHERE window_kind = '7-day'
+UNION ALL
+SELECT 'M3 7-day p95', COALESCE(MAX(p95_ms), -1),
+       CASE WHEN COALESCE(MAX(p95_ms), -1) = 300 THEN 'PASS' ELSE 'FAIL' END
+FROM m3_rows WHERE window_kind = '7-day'
+UNION ALL
+SELECT 'M3 7-day n', COALESCE(MAX(calls), -1),
+       CASE WHEN COALESCE(MAX(calls), -1) = 3 THEN 'PASS' ELSE 'FAIL' END
+FROM m3_rows WHERE window_kind = '7-day';
 
 -- M4 — Error rate. Expected 2 of 6 message attempts: 33.3%.
 SELECT 'M4' AS metric, COALESCE(MAX(q.error_rate_pct), -1) AS value,
@@ -802,10 +840,13 @@ SELECT metric, COALESCE(value, -1) AS value,
        CASE WHEN COALESCE(value, -1) = expected THEN 'PASS' ELSE 'FAIL' END AS result
 FROM checks;
 
--- M3: its sample size is the 7-day window, so the 2026-11-29 anchor holds the
--- three completions of 2026-11-26 plus both crossing completions (n = 5). A
--- crossing completion left on 2026-11-30 would also produce a row for that day.
-WITH q AS (
+-- M3: the daily row for 2026-11-29 holds the two crossing completions (n = 2,
+-- p50 120 ms, p95 180 ms). The 7-day row for the same day also holds the three
+-- completions of 2026-11-26 (n = 5, p50 180 ms, p95 300 ms). A crossing
+-- completion left on 2026-11-30 would also produce a row for that day, in
+-- either window.
+DROP TABLE IF EXISTS m3_crossing_rows;
+CREATE TEMP TABLE m3_crossing_rows AS
     WITH test_traffic AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
@@ -869,30 +910,47 @@ WITH q AS (
         FROM ranked_days a
         JOIN ranked_days w ON w.rn <= a.rn AND w.rn > a.rn - 7
     ),
-    windowed AS (
-        SELECT an.anchor_day, b.source, b.model, b.context_bucket, b.latency_ms
+    samples AS (
+        SELECT
+            b.day AS label_day,
+            'daily' AS window_kind,
+            b.source,
+            b.model,
+            b.context_bucket,
+            b.latency_ms
+        FROM bucketed b
+        UNION ALL
+        SELECT
+            an.anchor_day,
+            '7-day',
+            b.source,
+            b.model,
+            b.context_bucket,
+            b.latency_ms
         FROM anchors an
         JOIN ranked_days d ON d.rn = an.window_rn
         JOIN bucketed b ON b.day = d.day
     ),
     scored AS (
         SELECT
-            w.anchor_day,
-            w.source,
-            w.model,
-            w.context_bucket,
-            w.latency_ms,
+            s.label_day,
+            s.window_kind,
+            s.source,
+            s.model,
+            s.context_bucket,
+            s.latency_ms,
             ROW_NUMBER() OVER (
-                PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
-                ORDER BY w.latency_ms
+                PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
+                ORDER BY s.latency_ms
             ) AS rn,
             COUNT(*) OVER (
-                PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
+                PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
             ) AS n
-        FROM windowed w
+        FROM samples s
     )
     SELECT
-        s.anchor_day AS day,
+        s.label_day AS day,
+        s.window_kind,
         s.source,
         s.model,
         s.context_bucket,
@@ -900,21 +958,33 @@ WITH q AS (
         MAX(CASE WHEN s.rn = (s.n + 1) / 2 THEN s.latency_ms END) AS p50_ms,
         MAX(CASE WHEN s.rn = (19 * s.n + 19) / 20 THEN s.latency_ms END) AS p95_ms
     FROM scored s
-    GROUP BY s.anchor_day, s.source, s.model, s.context_bucket, s.n
+    GROUP BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket, s.n
     UNION ALL
-    SELECT '(no data)', 'all', 'all', 'all', 0, NULL, NULL
+    SELECT '(no data)', 'none', 'all', 'all', 'all', 0, NULL, NULL
     WHERE NOT EXISTS (SELECT 1 FROM scored)
-    ORDER BY 1, 2, 3, 4
-),
-checks AS (
-    SELECT 'crossing M3 start day p50' AS metric, 180 AS expected,
-           (SELECT q.p50_ms FROM q WHERE q.day = '2026-11-29' AND q.source = 'message' AND q.model = 'gpt-4o-mini') AS value
+    -- daily before 7-day: window_kind DESC, since 'daily' sorts after '7-day'.
+    ORDER BY 1, 2 DESC, 3, 4, 5;
+WITH checks AS (
+    SELECT 'crossing M3 start day 7-day p50' AS metric, 180 AS expected,
+           (SELECT p50_ms FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = '7-day' AND source = 'message' AND model = 'gpt-4o-mini') AS value
     UNION ALL
-    SELECT 'crossing M3 start day window n' AS metric, 5 AS expected,
-           (SELECT q.calls FROM q WHERE q.day = '2026-11-29' AND q.source = 'message' AND q.model = 'gpt-4o-mini') AS value
+    SELECT 'crossing M3 start day 7-day p95' AS metric, 300 AS expected,
+           (SELECT p95_ms FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = '7-day' AND source = 'message' AND model = 'gpt-4o-mini') AS value
+    UNION ALL
+    SELECT 'crossing M3 start day 7-day n' AS metric, 5 AS expected,
+           (SELECT calls FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = '7-day' AND source = 'message' AND model = 'gpt-4o-mini') AS value
+    UNION ALL
+    SELECT 'crossing M3 start day daily p50' AS metric, 120 AS expected,
+           (SELECT p50_ms FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = 'daily' AND source = 'message' AND model = 'gpt-4o-mini') AS value
+    UNION ALL
+    SELECT 'crossing M3 start day daily p95' AS metric, 180 AS expected,
+           (SELECT p95_ms FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = 'daily' AND source = 'message' AND model = 'gpt-4o-mini') AS value
+    UNION ALL
+    SELECT 'crossing M3 start day daily n' AS metric, 2 AS expected,
+           (SELECT calls FROM m3_crossing_rows WHERE day = '2026-11-29' AND window_kind = 'daily' AND source = 'message' AND model = 'gpt-4o-mini') AS value
     UNION ALL
     SELECT 'crossing M3 next day' AS metric, 0 AS expected,
-           (SELECT COUNT(*) FROM q WHERE q.day = '2026-11-30') AS value
+           (SELECT COUNT(*) FROM m3_crossing_rows WHERE day = '2026-11-30') AS value
 )
 SELECT metric, COALESCE(value, -1) AS value,
        CASE WHEN COALESCE(value, -1) = expected THEN 'PASS' ELSE 'FAIL' END AS result

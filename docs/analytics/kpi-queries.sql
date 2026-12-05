@@ -195,7 +195,13 @@ ORDER BY 1, 2, 3;
 -- Sample: distinct attempts with model_completion_finished and outcome = ok.
 -- Percentiles: nearest rank over raw latency_ms, rank = ceil(p * n), computed
 -- with integer arithmetic, p95 rank = ceil(19 * n / 20).
--- Window: 7-day rolling, with the daily value as the last row of the series.
+-- Window: two rows per day and split, told apart by window_kind. 'daily' is
+-- that day's own sample. '7-day' is the rolling window that ends on that day:
+-- the anchor day plus up to six days before it that have data, so early days
+-- carry a shorter window. calls is the sample size n of the row it is on, so
+-- report each percentile with the n from the same row. Rows sort by day, then
+-- daily before 7-day, then the splits. An empty input returns one (no data)
+-- row with window_kind 'none'.
 -- Splits: source, model, context_message_count bucket (0 for /ask-ai, then
 -- 1-5, 6-20, 21+).
 -- Day: the day of the attempt's start event, message_received or
@@ -265,30 +271,47 @@ anchors AS (
     FROM ranked_days a
     JOIN ranked_days w ON w.rn <= a.rn AND w.rn > a.rn - 7
 ),
-windowed AS (
-    SELECT an.anchor_day, b.source, b.model, b.context_bucket, b.latency_ms
+samples AS (
+    SELECT
+        b.day AS label_day,
+        'daily' AS window_kind,
+        b.source,
+        b.model,
+        b.context_bucket,
+        b.latency_ms
+    FROM bucketed b
+    UNION ALL
+    SELECT
+        an.anchor_day,
+        '7-day',
+        b.source,
+        b.model,
+        b.context_bucket,
+        b.latency_ms
     FROM anchors an
     JOIN ranked_days d ON d.rn = an.window_rn
     JOIN bucketed b ON b.day = d.day
 ),
 scored AS (
     SELECT
-        w.anchor_day,
-        w.source,
-        w.model,
-        w.context_bucket,
-        w.latency_ms,
+        s.label_day,
+        s.window_kind,
+        s.source,
+        s.model,
+        s.context_bucket,
+        s.latency_ms,
         ROW_NUMBER() OVER (
-            PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
-            ORDER BY w.latency_ms
+            PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
+            ORDER BY s.latency_ms
         ) AS rn,
         COUNT(*) OVER (
-            PARTITION BY w.anchor_day, w.source, w.model, w.context_bucket
+            PARTITION BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket
         ) AS n
-    FROM windowed w
+    FROM samples s
 )
 SELECT
-    s.anchor_day AS day,
+    s.label_day AS day,
+    s.window_kind,
     s.source,
     s.model,
     s.context_bucket,
@@ -296,11 +319,12 @@ SELECT
     MAX(CASE WHEN s.rn = (s.n + 1) / 2 THEN s.latency_ms END) AS p50_ms,
     MAX(CASE WHEN s.rn = (19 * s.n + 19) / 20 THEN s.latency_ms END) AS p95_ms
 FROM scored s
-GROUP BY s.anchor_day, s.source, s.model, s.context_bucket, s.n
+GROUP BY s.label_day, s.window_kind, s.source, s.model, s.context_bucket, s.n
 UNION ALL
-SELECT '(no data)', 'all', 'all', 'all', 0, NULL, NULL
+SELECT '(no data)', 'none', 'all', 'all', 'all', 0, NULL, NULL
 WHERE NOT EXISTS (SELECT 1 FROM scored)
-ORDER BY 1, 2, 3, 4;
+-- daily before 7-day: window_kind DESC, since 'daily' sorts after '7-day'.
+ORDER BY 1, 2 DESC, 3, 4, 5;
 
 -- M4 — Error rate.
 --

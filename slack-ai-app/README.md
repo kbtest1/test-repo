@@ -144,12 +144,13 @@ redelivery, and it must add no event.
 The script starts a stub endpoint on `127.0.0.1` and appends every raw capture
 body to `.proof-out/capture.ndjson`. It then loads that file into a table shaped
 like a PostHog export and creates the `events` view the KPI queries expect. It
-prints one line per KPI:
+prints one line per KPI, and M3 prints one line for each of its two windows:
 
 ```
 M1 6
 M2 33.3%
-M3 p50 200 p95 300 n=3
+M3 7-day p50 200 p95 300 n=3
+M3 daily p50 200 p95 300 n=3
 M4 33.3%
 M5 25.0%
 ```

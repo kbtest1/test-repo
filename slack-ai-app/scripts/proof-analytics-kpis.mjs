@@ -391,7 +391,8 @@ async function main() {
     (row) => row.split === 'by_source' && row.cohort_value === 'message' && onDay(row, DAY)
   );
   const m5 = pick(m5Rows, (row) => row.split === 'total' && onDay(row, DAY));
-  const m3 = m3Rows.filter((row) => row.day === DAY);
+  const m3Window = m3Rows.filter((row) => row.day === DAY && row.window_kind === '7-day');
+  const m3Daily = m3Rows.filter((row) => row.day === DAY && row.window_kind === 'daily');
 
   // The boundary probe: the attempt that crossed UTC midnight belongs to
   // START_DAY for M1 and M4, and to no other day.
@@ -404,7 +405,12 @@ async function main() {
   const kpi = {
     M1: m1?.messages_handled ?? null,
     M2: m2?.rolling_rate_pct ?? null,
-    M3: m3.length === 1 ? { p50: m3[0].p50_ms, p95: m3[0].p95_ms, n: m3[0].calls } : null,
+    M3: m3Window.length === 1
+      ? { p50: m3Window[0].p50_ms, p95: m3Window[0].p95_ms, n: m3Window[0].calls }
+      : null,
+    M3Daily: m3Daily.length === 1
+      ? { p50: m3Daily[0].p50_ms, p95: m3Daily[0].p95_ms, n: m3Daily[0].calls }
+      : null,
     M4: m4?.error_rate_pct ?? null,
     M5: m5?.rolling_rate_pct ?? null
   };
@@ -511,7 +517,15 @@ async function main() {
   check(
     'm3',
     kpi.M3 !== null && kpi.M3.p50 === 200 && kpi.M3.p95 === 300 && kpi.M3.n === 3,
-    `M3 ${JSON.stringify(kpi.M3)}`
+    `M3 7-day ${JSON.stringify(kpi.M3)}`
+  );
+  check(
+    'm3_daily',
+    kpi.M3Daily !== null &&
+      kpi.M3Daily.p50 === 200 &&
+      kpi.M3Daily.p95 === 300 &&
+      kpi.M3Daily.n === 3,
+    `M3 daily ${JSON.stringify(kpi.M3Daily)}`
   );
   check('m4', Number(kpi.M4) === 33.3, `M4 ${formatRate(kpi.M4)}`);
   check('m5', Number(kpi.M5) === 25, `M5 ${formatRate(kpi.M5)}`);
@@ -574,7 +588,14 @@ async function main() {
   console.log(`M1 ${kpi.M1}`);
   console.log(`M2 ${formatRate(kpi.M2)}`);
   console.log(
-    kpi.M3 ? `M3 p50 ${kpi.M3.p50} p95 ${kpi.M3.p95} n=${kpi.M3.n}` : 'M3 p50 n/a p95 n/a n=0'
+    kpi.M3
+      ? `M3 7-day p50 ${kpi.M3.p50} p95 ${kpi.M3.p95} n=${kpi.M3.n}`
+      : 'M3 7-day p50 n/a p95 n/a n=0'
+  );
+  console.log(
+    kpi.M3Daily
+      ? `M3 daily p50 ${kpi.M3Daily.p50} p95 ${kpi.M3Daily.p95} n=${kpi.M3Daily.n}`
+      : 'M3 daily p50 n/a p95 n/a n=0'
   );
   console.log(`M4 ${formatRate(kpi.M4)}`);
   console.log(`M5 ${formatRate(kpi.M5)}`);
