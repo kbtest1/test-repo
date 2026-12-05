@@ -7,7 +7,7 @@ This repository holds unrelated projects and leftover placeholder files at the r
 | `slack-ai-app/` | Slack Bolt bot in Node ESM that answers with OpenAI | `cd slack-ai-app` then `npm ci` when `package-lock.json` is tracked there, otherwise `npm install --package-lock=false` |
 | `website/` (if present) | Static event site, no build step | `npx serve website` at the repository root |
 
-For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and `.github/workflows/`; do not assume either exists. Inside `slack-ai-app`, `npm test` runs the tests when the scripts hold `test`, and exits 1 with `Missing script: "test"` when they hold only `start` and `dev`. Measured 2026-12-05 at `main` `b55a463` on Node 22.23.5: the repository has no `.github/workflows/` directory and `slack-ai-app` has only `start` and `dev`. When the tree holds `.github/workflows/ci.yml` instead, the dependency refresh has landed: run `npm ci` and then `npm test` in `slack-ai-app`; 27 tests pass.
+For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and `.github/workflows/`; do not assume either exists. Inside `slack-ai-app`, `npm test` runs the tests when the scripts hold `test`, and exits 1 with `Missing script: "test"` when they hold only `start` and `dev`. Measured 2026-12-05 at `main` `b55a463` on Node 22.23.5: the repository has no `.github/workflows/` directory and `slack-ai-app` has only `start` and `dev`. When the tree holds `.github/workflows/ci.yml`, the CI-check change has landed. Install with the `git ls-files` rule above, and run `npm test` only when the scripts hold `test`; measured 2026-12-05 on the seven-PR tree, `npm test` exits 0 with 27 tests.
 
 ## Root placeholders
 
