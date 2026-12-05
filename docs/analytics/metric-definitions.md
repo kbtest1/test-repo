@@ -85,7 +85,7 @@ prints `PASS`.
 | Numerator | Count of distinct `request_id` values that reached at least one of `model_completion_finished`, `reply_posted`, or `handler_failed`, with `source = message`. |
 | Denominator | Not applicable. This is a count metric, not a ratio. |
 | Cohort | All channels where the app is a member, excluding test channels. Report total, plus a split by `channel_type` (`channel`, `group`, `dm`) and by `thread_reply`. |
-| Reporting window | Daily, compared with the trailing 7-day median for the same weekday. |
+| Reporting window | Daily. M1 returns that day's count and nothing else. The report computes the prior-day and trailing 7-day baselines from the same daily series; the median for the same weekday is a report-layer comparison over earlier daily values, not a number M1 returns. |
 | Source of truth today | None. Nothing is emitted on `main`; Slack message history shows messages the bot posted, which is a lower bound only: a skipped message, a failed attempt, and a failed error reply all leave no bot message. |
 | Source of truth after instrumentation | Event store, `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = message`, deduplicated on `request_id`. |
 | Notes | Do not substitute raw Slack message volume. The subtype filter drops edits, joins, and other non-`bot_message` subtypes, so raw volume overstates handled messages. The code emits no event for a skipped message, so the size of that drop cannot be measured from analytics. An attempt is dated by its `message_received` event, so a reply posted after UTC midnight stays on its start day; an attempt with no `message_received` row falls back to the earliest day among its own counted events. |
