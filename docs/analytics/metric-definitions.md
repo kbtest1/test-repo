@@ -50,7 +50,7 @@ names, properties, and line numbers are taken from #31's head `2a44f18`.
 
 ## Queries
 
-[kpi-queries.sql](./kpi-queries.sql) holds one query for each of M1 to M5, and
+[kpi-queries.sql](./kpi-queries.sql) holds one query for each of M1 to M7, and
 [kpi-queries-check.sql](./kpi-queries-check.sql) holds a self-checking fixture
 for one synthetic day. Both files run unchanged on SQLite 3.25 or later and on
 Postgres, and both read a table named `events` whose columns are the documented
