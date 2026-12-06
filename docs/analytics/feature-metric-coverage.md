@@ -4,8 +4,9 @@ Scope: `slack-ai-app/` (Slack Bolt + OpenAI bot) and `website/` (static landing 
 
 Baseline: `main` at `b55a463`, read on 2026-11-28, plus the analytics code in
 https://github.com/kbtest1/test-repo/pull/27 (head `a112056`) and its stacked
-correction https://github.com/kbtest1/test-repo/pull/31 (head `2a44f18`). All
-`slack-ai-app` line numbers below are at `2a44f18`.
+correction https://github.com/kbtest1/test-repo/pull/31 (head `2a44f18`). The
+`slack-ai-app` references below name symbols instead of line numbers, so they
+stay correct through every stacked merge.
 
 Result: **1 journey, 6 steps, 0 tracked on `main`.** All six steps emit at least
 one event in #27, so they are **instrumented in #27, tracked once it lands**.
@@ -28,7 +29,7 @@ changes.
 | Analytics or telemetry library | Search of all tracked files for known analytics names (pattern below) | No matches at `b55a463`; #27 adds `slack-ai-app/src/services/analytics.js`, a PostHog-compatible client over `fetch` with no new dependency |
 | Event attributes in the page markup | `git grep -n "data-" -- website` | No matches |
 | Instrumentation dependencies | `slack-ai-app/package.json` | Only `@slack/bolt`, `dotenv`, `openai`; #27 adds no package |
-| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls and 2 startup `console` calls at `b55a463`; the #31 handler has 4 `logger.error` calls at `handlers/messageHandler.js:180,193,257,268` |
+| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls and 2 startup `console` calls at `b55a463`; the #31 handler has 4 `logger.error` calls in `handlers/messageHandler.js` |
 | Placeholder copy in the website | `git grep -n -i -E "event name\|date tbd\|goes here\|describe the event" -- website` | 7 matches, listed below |
 | Deployment or CI definition | `git ls-files` | No `.github/` directory and no deploy config tracked |
 | Tests | `slack-ai-app/package.json` | No `test` script at `b55a463`; #27 adds `"test": "node --test"` and `slack-ai-app/test/`. The suite passes on Node 24: 23 tests at `a112056`, 31 with #31 at `2a44f18` |
@@ -53,23 +54,23 @@ least one event in #27; none is tracked on `main`.
 
 | Journey | Step | User-facing feature | Tracked today | Event that tracks it (instrumented in #27, fields from #31) | Decision the metric supports | Priority |
 | --- | --- | --- | --- | --- | --- | --- |
-| Answer a question in Slack | S1 Message received | Bot receives a channel message (`handlers/messageHandler.js:133`) | Instrumented in #27; tracked once it lands | `message_received` (`team_id`, `user_key`, `channel_type`, `thread_reply`, `message_length_bucket`, `source = message`, `request_id`) | Is the bot in the right channels, and how much demand exists? | P1 |
-| Answer a question in Slack | S2 Thread context loaded | Bot reads the thread before answering (`handlers/messageHandler.js:139-151`) | Instrumented in #27; tracked once it lands | `thread_context_loaded` (`context_message_count`) | Does context reading fail or slow replies, and does long context correlate with worse answers? | P1 |
-| Answer a question in Slack | S3 Model completion returned | OpenAI answer generated (`handlers/messageHandler.js:153-165`, `services/openAiClient.js:31-57`) | Instrumented in #27; tracked once it lands | `model_completion_finished` (`model`, `success`, `outcome` is `ok` or `fallback`, `duration_ms`, `latency_ms`, `response_length_bucket`) | Is the model fast enough, and how often does it return no usable text? | P0 |
-| Answer a question in Slack | S4 Reply posted | Answer visible in the thread (`handlers/messageHandler.js:168-177`) | Instrumented in #27; tracked once it lands | `reply_posted` (`success`, `outcome`, `slack_ok`, `latency_ms`) | Did the user actually get an answer? This is the product's value moment | P0 |
-| Answer a question in Slack | S5 Error path | Generic error reply, or no reply at all (`handlers/messageHandler.js:180-206`) | Instrumented in #27; tracked once it lands | `handler_failed` (`failed_step`, `error_class`, `error_type`, `success`, `slack_ok`, `duration_ms`, `latency_ms`) | How often does the bot fail, and at which step? | P0 |
-| Answer a question in Slack | S6 `/ask-ai` answer | Slash command acknowledged, answered in channel (`handlers/messageHandler.js:208-282`) | Instrumented in #27; tracked once it lands | `ask_ai_command_invoked` (`message_length_bucket`), then `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = slash_command` | Is the second entry point used enough to justify its support cost? | P2 |
+| Answer a question in Slack | S1 Message received | Bot receives a channel message (the `message_received` recording in `handlers/messageHandler.js`) | Instrumented in #27; tracked once it lands | `message_received` (`team_id`, `user_key`, `channel_type`, `thread_reply`, `message_length_bucket`, `source = message`, `request_id`) | Is the bot in the right channels, and how much demand exists? | P1 |
+| Answer a question in Slack | S2 Thread context loaded | Bot reads the thread before answering (the `client.conversations.replies` call in `handlers/messageHandler.js`) | Instrumented in #27; tracked once it lands | `thread_context_loaded` (`context_message_count`) | Does context reading fail or slow replies, and does long context correlate with worse answers? | P1 |
+| Answer a question in Slack | S3 Model completion returned | OpenAI answer generated (the `model_completion_finished` recording in `handlers/messageHandler.js` and `getChatCompletion` in `services/openAiClient.js`) | Instrumented in #27; tracked once it lands | `model_completion_finished` (`model`, `success`, `outcome` is `ok` or `fallback`, `duration_ms`, `latency_ms`, `response_length_bucket`) | Is the model fast enough, and how often does it return no usable text? | P0 |
+| Answer a question in Slack | S4 Reply posted | Answer visible in the thread (the `reply_posted` recording in `handlers/messageHandler.js`) | Instrumented in #27; tracked once it lands | `reply_posted` (`success`, `outcome`, `slack_ok`, `latency_ms`) | Did the user actually get an answer? This is the product's value moment | P0 |
+| Answer a question in Slack | S5 Error path | Generic error reply, or no reply at all (the `handler_failed` recording in `handlers/messageHandler.js`) | Instrumented in #27; tracked once it lands | `handler_failed` (`failed_step`, `error_class`, `error_type`, `success`, `slack_ok`, `duration_ms`, `latency_ms`) | How often does the bot fail, and at which step? | P0 |
+| Answer a question in Slack | S6 `/ask-ai` answer | Slash command acknowledged, answered in channel (the `/ask-ai` handler in `handlers/messageHandler.js` and its `ack()` call) | Instrumented in #27; tracked once it lands | `ask_ai_command_invoked` (`message_length_bucket`), then `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = slash_command` | Is the second entry point used enough to justify its support cost? | P2 |
 
 Step S6 has four internal stages: acknowledgement, completion, response, and error.
 It counts as one step because it is one user action. `ask_ai_command_invoked` marks
 entry; the shared completion, reply, and failure events carry `failed_step`, so the
 stage is measurable.
 
-The subtype filter at `handlers/messageHandler.js:119-121` is not a seventh step.
-It is an internal gate that drops non-`bot_message` subtypes silently, so raw Slack
-volume overstates traffic. `message_received` fires after the filter, and the code
-emits no event for a skipped message, so that difference is not measurable from
-analytics.
+The subtype guard on `message.subtype` in `handlers/messageHandler.js` is not
+a seventh step. It is an internal gate that drops non-`bot_message` subtypes
+silently, so raw Slack volume overstates traffic. `message_received` fires
+after the filter, and the code emits no event for a skipped message, so that
+difference is not measurable from analytics.
 
 ## Placeholder and non-functional content (not counted)
 
@@ -117,11 +118,11 @@ configuration, not missing events.
    #27 adds `model_completion_finished` and `reply_posted`; #31 adds the shared
    `request_id`, `latency_ms`, and `model`, so a reply success rate and latency
    percentiles become computable. `FALLBACK_REPLY` is no longer a silent success:
-   `outcomeOf` at `handlers/messageHandler.js:89-91` marks it `fallback`.
+   `outcomeOf` in `handlers/messageHandler.js` marks it `fallback`.
 2. **Error path (S5).** #27 adds `handler_failed` with `failed_step` and
    `error_type`; #31 adds `error_class` and `slack_ok`. The error reply also has its own
    `try`, so a failed error reply is still recorded. One exception remains: the
-   `ack()` call at `handlers/messageHandler.js:209` sits outside the `try`, so an
+   `ack()` call in `handlers/messageHandler.js` sits outside the `try`, so an
    acknowledgement failure emits nothing.
 3. **Eligible traffic (S1).** #27 adds `message_received` with `team_id` and
    `user_key`; #31 adds `channel_type`. Together they give rates a denominator. Messages
@@ -154,12 +155,12 @@ configured.
 
 | Question | Why it cannot be answered | Smallest instrumentation change |
 | --- | --- | --- |
-| How many messages does the bot answer per day? | No event on message receipt; Slack history shows replies, not attempts or skips | `message_received` at `handlers/messageHandler.js:133`, plus the attempt events, deduplicated on `request_id` |
-| What share of attempts produce a real answer? | The fallback sentence is posted as normal text; no outcome field exists on `main` | `outcome = fallback` on `model_completion_finished` at `handlers/messageHandler.js:158-165`, and `reply_posted` after `say` |
-| How fast is the bot? | No timestamps are recorded around the thread read or the model call on `main` | `latency_ms` around `complete()` at `handlers/messageHandler.js:154-165`, and on `reply_posted` |
-| How often does the bot fail, and where? | Two `logger.error` calls carry no context, and both catch blocks merge all failure steps into one line | `error_class` and `failed_step` on `handler_failed` at `handlers/messageHandler.js:196-204` |
-| Does the bot fail more on long threads? | Thread length is never recorded | `context_message_count` on `thread_context_loaded` at `handlers/messageHandler.js:151`; a failed read has no count |
-| Is `/ask-ai` used? | No event on command receipt or response | `ask_ai_command_invoked` at `handlers/messageHandler.js:228-230` |
+| How many messages does the bot answer per day? | No event on message receipt; Slack history shows replies, not attempts or skips | `message_received` in `handlers/messageHandler.js`, plus the attempt events, deduplicated on `request_id` |
+| What share of attempts produce a real answer? | The fallback sentence is posted as normal text; no outcome field exists on `main` | `outcome = fallback` on `model_completion_finished` in `handlers/messageHandler.js`, and `reply_posted` after `say` |
+| How fast is the bot? | No timestamps are recorded around the thread read or the model call on `main` | `latency_ms` around `complete()` in `handlers/messageHandler.js`, and on `reply_posted` |
+| How often does the bot fail, and where? | Two `logger.error` calls carry no context, and both catch blocks merge all failure steps into one line | `error_class` and `failed_step` on `handler_failed` in `handlers/messageHandler.js` |
+| Does the bot fail more on long threads? | Thread length is never recorded | `context_message_count` on `thread_context_loaded` in `handlers/messageHandler.js`; a failed read has no count |
+| Is `/ask-ai` used? | No event on command receipt or response | `ask_ai_command_invoked` in `handlers/messageHandler.js` |
 | How many messages are skipped by the subtype filter? | The filter returns silently | None in #27: no skip event is emitted, so this cannot be measured from analytics |
 
 These questions are blocked until the website is functional. They are not
@@ -179,11 +180,13 @@ coverage gaps today:
 - **`speakers.js` has 2 entries**, while the page copy claims `10+ speakers`. Both
   are placeholder content. The section intro also tells developers how to edit the
   file, which confirms the page is not in a user-facing state.
-- **Bot-authored thread messages are detected by `isBotAuthoredMessage`**
-  (`handlers/messageHandler.js:14-21`), which #26 added. It maps a message to the
-  `assistant` role when it has a `bot_id`, the `bot_message` subtype, the legacy
-  `user: 'assistant'` value, or the app's own bot user id (`:38`). The legacy
-  `user === 'assistant'` clause is one of four checks, not the mechanism.
+- **Bot-authored thread messages are detected by `isBotAuthoredMessage`** in
+  `handlers/messageHandler.js`, which #26 added. It maps a message to the
+  `assistant` role when it has a `bot_id`, the `bot_message` subtype, the
+  legacy `user: 'assistant'` value, or the app's own bot user id, the
+  own-bot-user-id check that `isBotMessage` also makes in
+  `handlers/messageHandler.js`. The legacy `user === 'assistant'` clause is
+  one of four checks, not the mechanism.
 - **User identity is hashed, not stored raw.** The app sends `user_key`, a salted
   HMAC-SHA256 of the Slack user id truncated to 32 hex characters, and never the
   raw id. Without `ANALYTICS_USER_SALT` the field is omitted, so unique-user counts

@@ -2,11 +2,13 @@
 --
 -- Run: sqlite3 /tmp/kpi.db < docs/analytics/kpi-queries-check.sql
 --
--- The file creates one synthetic UTC day, 2026-11-26, and runs the seven
--- reference queries from kpi-queries.sql over it, unchanged. Every row must
--- print PASS. The fixture holds 21 raw rows over 6 attempts, 10 of which carry
--- a handled event, so deduplication by request_id changes the answer: M1 is 6,
--- not 10.
+-- The file spans 2026-11-26 to 2026-11-30, including zero-traffic days, and
+-- runs the seven reference queries from kpi-queries.sql over that fixture,
+-- unchanged. Every row must print PASS. The base synthetic day is 2026-11-26:
+-- 21 raw rows over 6 attempts, 10 of which carry a handled event, so
+-- deduplication by request_id changes the answer: M1 is 6, not 10. The later
+-- blocks add exclusion rows, three attempts that cross UTC midnight on
+-- 2026-11-29/2026-11-30, and the M6 and M7 rows.
 --
 -- Expected values: M1 = 6, M2 = 2/6 = 33.3%, M3 p50 = 200 ms and p95 = 300 ms
 -- with n = 3 in both the daily and the 7-day window, M4 = 2/6 = 33.3%,
@@ -48,9 +50,9 @@ CREATE TABLE events (
     ts TEXT
 );
 
--- One synthetic day. Six attempts on team T01: A1 and A2 answer and post, A3
--- answers but Slack rejects the post, A4 returns the fallback sentence, A5
--- fails in the model call, and A6 fails in the thread read.
+-- Base fixture day, 2026-11-26. Six attempts on team T01: A1 and A2 answer and
+-- post, A3 answers but Slack rejects the post, A4 returns the fallback
+-- sentence, A5 fails in the model call, and A6 fails in the thread read.
 INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, failed_step, error_class, latency_ms, duration_ms, slack_ok, thread_reply, channel_type, model, message_length_bucket, response_length_bucket, context_message_count, ts) VALUES
 ('message_received', '10000000-0000-4000-8000-000000000001', 'T01', 'k1', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, 'short', NULL, NULL, '2026-11-26T09:00:00Z'),
 ('thread_context_loaded', '10000000-0000-4000-8000-000000000001', 'T01', 'k1', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, NULL, NULL, 2, '2026-11-26T09:00:01Z'),

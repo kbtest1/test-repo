@@ -8,7 +8,9 @@ tracked on `main` yet: #27 and this documentation PR (#28) are both unmerged, so
 no event leaves the process today. The website emits no event either. Every
 metric below is **proposed** until the merged code is deployed and a destination
 is configured; without `ANALYTICS_API_KEY` the analytics client is inert. Event
-names, properties, and line numbers are taken from #31's head `2a44f18`.
+names and properties are taken from #31's head `2a44f18`. The code references
+below name symbols instead of line numbers, so they stay correct through every
+stacked merge.
 
 ## Conventions
 
@@ -82,7 +84,7 @@ prints `PASS`.
 
 | Field | Value |
 | --- | --- |
-| Definition | The number of Slack message events for which the bot attempted an answer, including attempts that ended in an error reply. An attempt starts when a message passes the subtype filter at `slack-ai-app/src/handlers/messageHandler.js:119-121` and ends after `say` resolves or rejects. |
+| Definition | The number of Slack message events for which the bot attempted an answer, including attempts that ended in an error reply. An attempt starts when a message passes the subtype guard in `handlers/messageHandler.js`, which filters on `message.subtype`, and ends after `say` resolves or rejects. |
 | Numerator | Count of distinct `request_id` values that reached at least one of `model_completion_finished`, `reply_posted`, or `handler_failed`, with `source = message`. |
 | Denominator | Not applicable. This is a count metric, not a ratio. |
 | Cohort | All channels where the app is a member, excluding test channels. Report total, plus a split by `channel_type` (`channel`, `group`, `dm`) and by `thread_reply`. |
@@ -95,12 +97,12 @@ prints `PASS`.
 
 | Field | Value |
 | --- | --- |
-| Definition | The share of message attempts that ended with a bot reply containing real model output and a send that did not throw. An attempt counts as a success only when `reply_posted` carries `outcome = ok` and `slack_ok = true`. The handler sets `outcome` from the text it is about to post, with `outcomeOf` at `handlers/messageHandler.js:89-91`. |
+| Definition | The share of message attempts that ended with a bot reply containing real model output and a send that did not throw. An attempt counts as a success only when `reply_posted` carries `outcome = ok` and `slack_ok = true`. The handler sets `outcome` from the text it is about to post, with `outcomeOf` in `handlers/messageHandler.js`. |
 | Numerator | Count of distinct `request_id` values with `reply_posted` where `outcome = ok` and `slack_ok = true`, and `source = message`. |
 | Denominator | Count of distinct `request_id` values with `model_completion_finished`, `reply_posted`, or `handler_failed` (that is, M1). |
 | Cohort | Per team, per `channel_type`, and split by `thread_reply` and by `model`. Exclude test channels and test users. |
 | Reporting window | 7-day rolling, reported each day, with the daily value alongside it. |
-| Source of truth today | None on `main`. Slack history cannot separate a real answer from `FALLBACK_REPLY` (`services/openAiClient.js:16`) without reading every reply's text, and even then the sentence is not unique to the fallback path. |
+| Source of truth today | None on `main`. Slack history cannot separate a real answer from the `FALLBACK_REPLY` constant in `services/openAiClient.js` without reading every reply's text, and even then the sentence is not unique to the fallback path. |
 | Source of truth after instrumentation | Event store, join of `reply_posted` and `model_completion_finished` on `request_id`, with `outcome` set at the source. |
 | Notes | This metric is misleading if `outcome` is derived from the reply text after the fact. The code sets `outcome` to `ok` or `fallback` where the reply is produced, and it records delivery optimistically: a reply Slack rejects without throwing is not a handler failure, so it does not appear in M4, and at #27 and #31 `reply_posted` records `slack_ok` as true at every send site, so such a reply still counts as a success in M2 until #32 records the send result. A rise in M5 depresses M2 by construction. |
 
@@ -111,7 +113,7 @@ prints `PASS`.
 | Definition | The p50 and p95 wall-clock time of one model call, measured from immediately before `complete()` to the moment it resolves, for calls that return non-fallback text (`outcome = ok`). `latency_ms` and `duration_ms` carry the same value on these events. Report per journey, because the message path includes thread context and the `/ask-ai` path does not. |
 | Numerator | Not applicable. This is a distribution metric. The sample size is the number of qualifying calls in the window and must be reported with the percentiles. |
 | Denominator | Not applicable. Report `n` (qualifying calls) for every percentile. |
-| Cohort | Split by `model`, by `source` (`message`, `slash_command`), and by `context_message_count` bucket (0 for `/ask-ai`, then 1-5, 6-20, 21+; the message path reads at least one message because `inclusive: true` is set at `handlers/messageHandler.js:142`). |
+| Cohort | Split by `model`, by `source` (`message`, `slash_command`), and by `context_message_count` bucket (0 for `/ask-ai`, then 1-5, 6-20, 21+; the message path reads at least one message because `inclusive: true` is set in the `conversations.replies` call in `handlers/messageHandler.js`). |
 | Reporting window | Two rows per day and split, told apart by the `window_kind` column. `daily` holds that day's own p50 and p95. `7-day` holds the rolling window that ends on that day: the day plus up to six days before it that have data, so early days carry a shorter window. `calls` is the sample size `n` of the row it is on, and the two windows usually differ in `n`, so report each percentile with the `n` from its own row. |
 | Source of truth today | None. No timestamps are recorded around the call on `main`, and the OpenAI dashboard reports usage and tokens for the account, not per-request latency tied to a Slack message. |
 | Source of truth after instrumentation | Event store, percentile of `latency_ms` on `model_completion_finished` where `outcome = ok` and `source` is `message` or `slash_command`. Both journeys emit the same event name. |
@@ -128,13 +130,13 @@ prints `PASS`.
 | Reporting window | Daily, with a 7-day rolling value and the count of errors by `error_class`. |
 | Source of truth today | Partial, and only from logs. On `main` the handler calls `logger.error(error)` with no context, and both catch blocks merge every failed step into one line. An error inside the error reply is logged by a nested `catch`, with no attempt denominator, channel, user, or failed step. |
 | Source of truth after instrumentation | Event store, `handler_failed` joined to its attempt denominator on `request_id`. |
-| Notes | `error_class` is a bounded set: `auth_error`, `rate_limit`, `timeout`, `network_error`, `slack_error`, `model_error`, `unknown_error`. `failed_step` is the event name where the attempt failed: `message_received`, `thread_context_loaded`, `model_completion_finished`, or `reply_posted`. The raw error message is not sent; only `error_type` (the error's name) is forwarded. The `ack()` call at `handlers/messageHandler.js:209` sits outside the `try`, so an acknowledgement failure emits no event and must be checked in Bolt's own logs. |
+| Notes | `error_class` is a bounded set: `auth_error`, `rate_limit`, `timeout`, `network_error`, `slack_error`, `model_error`, `unknown_error`. `failed_step` is the event name where the attempt failed: `message_received`, `thread_context_loaded`, `model_completion_finished`, or `reply_posted`. The raw error message is not sent; only `error_type` (the error's name) is forwarded. The `ack()` call in `handlers/messageHandler.js` sits outside the `try`, so an acknowledgement failure emits no event and must be checked in Bolt's own logs. |
 
 ## M5 — Completion fallback rate
 
 | Field | Value |
 | --- | --- |
-| Definition | The share of model calls that returned `FALLBACK_REPLY` instead of usable text. The constant is at `services/openAiClient.js:16` and `getChatCompletion` returns it at `:56`. These are silent failures: the handler treats them as success and posts them as a normal reply. |
+| Definition | The share of model calls that returned `FALLBACK_REPLY` instead of usable text. The `FALLBACK_REPLY` constant is in `services/openAiClient.js` and `getChatCompletion` returns it. These are silent failures: the handler treats them as success and posts them as a normal reply. |
 | Numerator | Count of distinct `request_id` values with `model_completion_finished` where `outcome = fallback`. |
 | Denominator | Count of all `model_completion_finished` events for the journey. |
 | Cohort | Split by `model`, `source`, and `context_message_count` bucket. |
@@ -147,7 +149,7 @@ prints `PASS`.
 
 | Field | Value |
 | --- | --- |
-| Definition | The share of message attempts where `client.conversations.replies` failed, causing the attempt to end without a model call. The call is at `handlers/messageHandler.js:139-143`. |
+| Definition | The share of message attempts where `client.conversations.replies` failed, causing the attempt to end without a model call. The `client.conversations.replies` call is in `handlers/messageHandler.js`. |
 | Numerator | Count of distinct `request_id` values with `handler_failed` where `failed_step = thread_context_loaded` and `source = message`. |
 | Denominator | M1 for the message journey. |
 | Cohort | Split by `channel_type` and `thread_reply`. |
