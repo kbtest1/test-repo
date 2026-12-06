@@ -138,6 +138,14 @@ One operational gap remains after #27: the analytics client is inert until
 `ANALYTICS_USER_SALT` is set. Test traffic is excluded only when
 `ANALYTICS_TEST_CHANNEL_IDS` and `ANALYTICS_TEST_USER_IDS` are set.
 
+## Query coverage
+
+`kpi-queries.sql` ships statements for M1 to M7, and `kpi-queries-check.sql`
+proves each one against a synthetic fixture. M8, M9, and M10 are defined in
+`metric-definitions.md` but have no query: they need a working website journey
+before they can count anything, and a confirmed analytics provider before any
+statement can run against real data.
+
 ## Questions that cannot be answered today
 
 These cannot be answered on `main`. #27 adds the event in the last column; each
