@@ -4,9 +4,10 @@ Scope: `slack-ai-app/` (Slack Bolt + OpenAI bot) and `website/` (static landing 
 
 Baseline: `main` at `b55a463`, read on 2026-11-28, plus the analytics code in
 https://github.com/kbtest1/test-repo/pull/27 (head `a112056`) and its stacked
-correction https://github.com/kbtest1/test-repo/pull/31 (head `2a44f18`). The
-`slack-ai-app` references below name symbols instead of line numbers, so they
-stay correct through every stacked merge.
+correction https://github.com/kbtest1/test-repo/pull/31, the commit that adds
+the bounded fields (`2a44f18`, atop #27). The `slack-ai-app` references below
+name symbols instead of line numbers, so they stay correct through every
+stacked merge.
 
 Result: **1 journey, 6 steps, 0 tracked on `main`.** All six steps emit at least
 one event in #27, so they are **instrumented in #27, tracked once it lands**.
@@ -167,6 +168,12 @@ proves each one against a synthetic fixture. M8, M9, and M10 are defined in
 `metric-definitions.md` but have no query: they need a working website journey
 before they can count anything, and a confirmed analytics provider before any
 statement can run against real data.
+
+Six of the `events` columns exist only in #31: `request_id`, `channel_type`,
+`model`, `slack_ok`, `error_class`, and `latency_ms`. Every statement counts
+attempts by `request_id`, so the query set needs #31 as well as #27. It will not
+run correctly against a store fed by the seven-PR landing order, which ends at
+#28.
 
 ## Questions that cannot be answered today
 

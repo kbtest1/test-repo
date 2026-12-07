@@ -8,7 +8,8 @@ tracked on `main` yet: #27 and this documentation PR (#28) are both unmerged, so
 no event leaves the process today. The website emits no event either. Every
 metric below is **proposed** until the merged code is deployed and a destination
 is configured; without `ANALYTICS_API_KEY` the analytics client is inert. Event
-names and properties are taken from #31's head `2a44f18`. The code references
+names and properties are taken from the commit that adds the bounded fields
+(`2a44f18`, atop #27). The code references
 below name symbols instead of line numbers, so they stay correct through every
 stacked merge.
 
