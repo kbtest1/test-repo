@@ -12,8 +12,8 @@ For test, lint, and CI jobs, read the `scripts` in the part's `package.json` and
 ## Root placeholders
 
 - `app.js` contains one newline and no code.
-- `package-lock.json` is an empty lockfile stub and the repository root holds no `package.json`. Run npm only in a directory that holds the `package.json` you are changing; `npm install`, `npm ci`, and `npm test` fail with `ENOENT ... package.json` at the root. `npm install` still rewrites the `name` field in this tracked file, so run `git checkout -- package-lock.json` after a stray run.
-- `README.md` holds placeholder or overview text, not instructions.
+- `package-lock.json` is an empty lockfile stub and the repository root holds no `package.json`. Run npm only in a directory that holds the `package.json` you are changing; `npm install`, `npm ci`, and `npm test` fail with `ENOENT ... package.json` at the root. While this lockfile is tracked, a stray root `npm install` rewrites its `name` field, so restore it with `git checkout -- package-lock.json`; when the file is absent and `.gitignore` lists `/package-lock.json`, the same stray install leaves `git status` clean.
+- `README.md` is a reader-facing README, either placeholder text or a description of both apps that may list run commands; it is not the instruction file. For setup, use the lockfile rule above and `slack-ai-app/README.md` plus `slack-ai-app/.env.example`.
 
 ## slack-ai-app
 
