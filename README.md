@@ -54,8 +54,7 @@ Use `npm start` to run it once without the watcher.
 | `PORT` | Optional. Port value passed to Bolt, defaults to `3000` |
 | `NODE_ENV` | Set to `production` to lower the log level |
 
-The app exits at startup when `SLACK_BOT_TOKEN` or `SLACK_SIGNING_SECRET` is
-missing. It reports an error when `OPENAI_API_KEY` is missing.
+The app does not start unless all four variables above are set.
 
 ### Code layout
 
