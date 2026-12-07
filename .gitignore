@@ -2,3 +2,6 @@ node_modules/
 .env
 .env.local
 .DS_Store
+
+# no root package.json; a stray root npm install must not dirty the tree
+/package-lock.json
