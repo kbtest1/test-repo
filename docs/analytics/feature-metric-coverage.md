@@ -139,6 +139,27 @@ One operational gap remains after #27: the analytics client is inert until
 `ANALYTICS_USER_SALT` is set. Test traffic is excluded only when
 `ANALYTICS_TEST_CHANNEL_IDS` and `ANALYTICS_TEST_USER_IDS` are set.
 
+## Uncovered KPI families
+
+M1 to M7 measure whether the Slack bot answers, quickly and without failing. They do
+not measure adoption, activation, retention, or revenue. None of those four families
+can be computed from the events #27 ships, and each stays unmeasured for a different
+reason. No value below is zero; each is unknown.
+
+| KPI family | Question it answers | What the data would need | Why it is uncovered today |
+| --- | --- | --- | --- |
+| Adoption | How many workspaces and people start using the bot, and how fast? | Team-level breadth per day: distinct `team_id` values and distinct `user_key` values per team over a stable reporting window. | `message_received` carries `team_id`, but nothing lands anywhere: no event is on `main`, no provider is confirmed, and no `ANALYTICS_API_KEY` exists. `user_key` is also omitted unless `ANALYTICS_USER_SALT` is set, so per-person breadth has no identity at all. |
+| Activation | Of the people who arrive, how many reach the value moment, an answer in the thread, in their first session? | A first-seen marker per `user_key` plus M2's reply outcome, joined on the same UTC day boundary. | There is no first-seen event and no cohort key; `user_key` is optional; and with no destination there is no multi-day history in which to define "first". |
+| Retention | Do the same people come back on a later day or week? | Stable per-person identity across days, a cohort window, and an explicit consent decision for user-level history. | Same identity limit as activation, plus a policy gap: returning-user history needs a written consent rule from the owner, and the trailing window cannot be computed without landed events. |
+| Revenue | Does usage turn into money? | A billing or plan event with workspace id, plan, and amount, joined from the billing system, not from product analytics. | The product has no revenue mechanism: no plan, billing, payment, or trial step exists in `slack-ai-app/` or `website/`, and the closing CTA has no destination. There is nothing to count until a paid path ships. |
+
+Two consequences follow. First, the nearest existing metrics are proxies, not family
+metrics: M1 counts messages, not adopting teams; M2 is a per-attempt success rate, not
+an activation rate; M7 says whether `/ask-ai` is used, not whether those users return.
+Second, any later family metric needs `team_id` and `user_key` to stay stable and needs
+a provider that keeps daily rows; a dashboard built before the provider exists would be
+empty rather than wrong, which is the honest state.
+
 ## Query coverage
 
 `kpi-queries.sql` ships statements for M1 to M7, and `kpi-queries-check.sql`

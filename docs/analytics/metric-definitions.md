@@ -80,6 +80,10 @@ prints `PASS`.
 | M9 | Speaker section engagement rate | Whether visitors reach the speaker programme | Not tracked; needs a functional website |
 | M10 | Register CTA click-through rate | Whether the page drives registration intent | Not tracked; needs a functional website |
 
+### Families the metric index does not cover
+
+M1 to M10 measure the Slack answer journey and, for M8 to M10, the website once it works. They do not measure adoption, activation, retention, or revenue. [feature-metric-coverage.md](./feature-metric-coverage.md) names what each family needs and why it is uncovered: no landed events, an optional `user_key` for per-person identity, no first-seen marker, no consent rule for cross-day user history, and no billing path for revenue. Treat those families as unmeasured, not zero, and do not derive them from M1, M2, or M7 by relabelling a proxy.
+
 ## M1 — Messages handled per day
 
 | Field | Value |
