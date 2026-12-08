@@ -24,7 +24,7 @@ message in that message's thread, and answers `/ask-ai` in the channel.
 
 ### Requirements
 
-- Node.js 18 or later
+- Node.js 22 or later
 - A Slack app with Socket Mode enabled, plus a bot token, an app-level token,
   and a signing secret
 - An OpenAI API key
