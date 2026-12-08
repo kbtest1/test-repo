@@ -11,8 +11,8 @@ shares code, a backend, or a database with the other.
 ## Slack AI Assistant (`slack-ai-app/`)
 
 A Node.js Slack app built on [Slack Bolt](https://slack.dev/bolt-js) that sends
-channel messages and slash commands to the OpenAI API and posts the answer back
-in the same thread.
+channel messages and `/ask-ai` commands to the OpenAI API. It answers a channel
+message in that message's thread, and answers `/ask-ai` in the channel.
 
 - Runs in **Socket Mode**, so you do not need a public URL or a tunnel for local
   development.
@@ -51,10 +51,11 @@ Use `npm start` to run it once without the watcher.
 | `MODEL` | Optional. Chat model, defaults to `gpt-4o-mini` |
 | `SYSTEM_PROMPT` | Optional. System message that steers the assistant |
 | `MAX_TOKENS` | Optional. Maximum output tokens, defaults to `600` |
-| `PORT` | Optional. Port value passed to Bolt, defaults to `3000` |
-| `NODE_ENV` | Set to `production` to lower the log level |
+| `PORT` | Optional. Not in `.env.example`. Port value passed to Bolt, defaults to `3000` |
+| `NODE_ENV` | Optional. Not in `.env.example`. Set to `production` to lower the log level |
 
-The app does not start unless all four variables above are set.
+All four variables are required: the Slack tokens let the app connect, and
+`OPENAI_API_KEY` lets it answer a message.
 
 ### Code layout
 
