@@ -107,7 +107,7 @@ test-repo/
 ├── README.md              # this file
 ├── .gitignore             # ignores node_modules, .env files, .DS_Store
 ├── app.js                 # empty placeholder
-├── package-lock.json      # empty placeholder lockfile
+├── package-lock.json      # empty placeholder if present; neither app reads it
 ├── slack-ai-app/          # Slack Bolt + OpenAI bot
 └── website/               # static event landing page
 ```
