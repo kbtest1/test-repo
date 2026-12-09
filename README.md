@@ -62,9 +62,15 @@ All four variables are required: the Slack tokens let the app connect, and
 ```
 slack-ai-app/
 ├── src/
-│   ├── index.js                     # creates the Bolt app and starts it
+│   ├── index.js                     # checks required env vars, then starts the app
+│   ├── app.js                       # builds the Bolt app (Socket Mode) and starts it
+│   ├── config.js                    # loads .env and reports missing variables
 │   ├── handlers/messageHandler.js   # message events and the /ask-ai command
-│   └── services/openAiClient.js     # OpenAI wrapper with thread context
+│   └── services/
+│       ├── openAiClient.js          # OpenAI wrapper with thread context
+│       └── analytics.js             # product analytics, inert without a key
+├── test/                            # node --test suites for the handler and analytics
+├── scripts/verify-analytics.mjs     # one-command analytics ingestion check
 ├── .env.example
 └── package.json
 ```
