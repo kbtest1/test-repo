@@ -1,0 +1,36 @@
+{
+  "display_information": {
+    "name": "Slack AI Assistant"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "AI Assistant",
+      "always_online": true
+    },
+    "slash_commands": [
+      {
+        "command": "/ask-ai",
+        "description": "Ask the AI assistant a question",
+        "usage_hint": "[your question]",
+        "should_escape": false
+      }
+    ]
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "channels:history",
+        "chat:write",
+        "commands"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": [
+        "message.channels"
+      ]
+    },
+    "socket_mode_enabled": true
+  }
+}
