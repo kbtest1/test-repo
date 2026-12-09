@@ -10,4 +10,4 @@ Use this file after the app code is in place. The manifest is the source of trut
 
 The manifest subscribes message events for public channels only, so messages in DMs and private groups reach the app only through `/ask-ai`.
 
-The optional `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` values can stay as they are in `.env.example`.
+The optional `MODEL`, `SYSTEM_PROMPT`, and `MAX_TOKENS` values can stay as they are in `.env.example`.
