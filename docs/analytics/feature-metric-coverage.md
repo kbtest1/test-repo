@@ -243,7 +243,7 @@ Keep payloads free of message content, prompts, and completions.
 | `latency_ms` | Completion, reply, and failure events | Percentiles; equals `duration_ms` on the completion events |
 | `success` | Completion, reply, and failure events | `true` on the success events, `false` on `handler_failed` |
 | `thread_reply` | `message_received` only | Whether the trigger message is a thread reply |
-| `channel_type` | All Slack events | `channel`, `group`, or `dm`; never a channel id; omitted when unrecognised |
+| `channel_type` | Message and `/ask-ai` events | `channel` for every message-derived event, because the manifest subscribes `message.channels` only; `group` and `dm` describe the `/ask-ai` journey, where the channel id prefix decides. Never a channel id; omitted when unrecognised |
 | `request_id` | All Slack events | v4 UUID per attempt, shared by that attempt's events |
 | `model` | Completion events | Model name, from `getModelName()` |
 | `slack_ok` | Reply and failure events | Whether Slack accepted the post |

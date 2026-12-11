@@ -92,7 +92,7 @@ M1 to M10 measure the Slack answer journey and, for M8 to M10, the website once 
 | Definition | The number of Slack message events for which the bot attempted an answer, including attempts that ended in an error reply. An attempt starts when a message passes the subtype guard in `handlers/messageHandler.js`, which filters on `message.subtype`, and ends after `say` resolves or rejects. |
 | Numerator | Count of distinct `request_id` values that reached at least one of `model_completion_finished`, `reply_posted`, or `handler_failed`, with `source = message`. |
 | Denominator | Not applicable. This is a count metric, not a ratio. |
-| Cohort | All channels where the app is a member, excluding test channels. Report total, plus a split by `channel_type` (`channel`, `group`, `dm`) and by `thread_reply`. |
+| Cohort | All channels where the app is a member, excluding test channels. Report total, plus a split by `channel_type` (`channel`, `group`, `dm`) and by `thread_reply`. `channel_type` is `channel` for every message-derived event until the manifest subscribes `message.im` and `message.groups`; the `group` and `dm` values describe the `/ask-ai` journey only. |
 | Reporting window | Daily. M1 returns that day's count and nothing else. The report computes the prior-day and trailing 7-day baselines from the same daily series; the median for the same weekday is a report-layer comparison over earlier daily values, not a number M1 returns. |
 | Source of truth today | None. Nothing is emitted on `main`; Slack message history shows messages the bot posted, which is a lower bound only: a skipped message, a failed attempt, and a failed error reply all leave no bot message. |
 | Source of truth after instrumentation | Event store, `model_completion_finished`, `reply_posted`, and `handler_failed` with `source = message`, deduplicated on `request_id`. |
@@ -105,7 +105,7 @@ M1 to M10 measure the Slack answer journey and, for M8 to M10, the website once 
 | Definition | The share of message attempts that ended with a bot reply containing real model output and a send that did not throw. An attempt counts as a success only when `reply_posted` carries `outcome = ok` and `slack_ok = true`. The handler sets `outcome` from the text it is about to post, with `outcomeOf` in `handlers/messageHandler.js`. |
 | Numerator | Count of distinct `request_id` values with `reply_posted` where `outcome = ok` and `slack_ok = true`, and `source = message`. |
 | Denominator | Count of distinct `request_id` values with `model_completion_finished`, `reply_posted`, or `handler_failed` (that is, M1). |
-| Cohort | Per team, per `channel_type`, and split by `thread_reply` and by `model`. Exclude test channels and test users. |
+| Cohort | Per team, per `channel_type`, and split by `thread_reply` and by `model`. Exclude test channels and test users. These message events all carry `channel_type: channel` until the manifest subscribes `message.im` and `message.groups`; the `group` and `dm` values describe the `/ask-ai` journey only. |
 | Reporting window | 7-day rolling, reported each day, with the daily value alongside it. |
 | Source of truth today | None on `main`. Slack history cannot separate a real answer from the `FALLBACK_REPLY` constant in `services/openAiClient.js` without reading every reply's text, and even then the sentence is not unique to the fallback path. |
 | Source of truth after instrumentation | Event store, join of `reply_posted` and `model_completion_finished` on `request_id`, with `outcome` set at the source. |
@@ -131,7 +131,7 @@ M1 to M10 measure the Slack answer journey and, for M8 to M10, the website once 
 | Definition | The share of attempts that threw an exception and reached the `catch` block, per journey. An error is counted once per `request_id`, at the step where it first failed. |
 | Numerator | Count of distinct `request_id` values with `handler_failed`, split by `source` (`message` or `slash_command`). |
 | Denominator | M1 for the message journey; count of `ask_ai_command_invoked` for the `/ask-ai` journey. |
-| Cohort | Split by `error_class`, by `failed_step`, by `channel_type`, and by `source`. |
+| Cohort | Split by `error_class`, by `failed_step`, by `channel_type`, and by `source`. `channel_type` is `channel` for every failure on the message journey until the manifest subscribes `message.im` and `message.groups`; the `group` and `dm` values describe the `/ask-ai` journey only. |
 | Reporting window | Daily, with a 7-day rolling value and the count of errors by `error_class`. |
 | Source of truth today | Partial, and only from logs. On `main` the handler calls `logger.error(error)` with no context, and both catch blocks merge every failed step into one line. An error inside the error reply is logged by a nested `catch`, with no attempt denominator, channel, user, or failed step. |
 | Source of truth after instrumentation | Event store, `handler_failed` joined to its attempt denominator on `request_id`. |
@@ -157,7 +157,7 @@ M1 to M10 measure the Slack answer journey and, for M8 to M10, the website once 
 | Definition | The share of message attempts where `client.conversations.replies` failed, causing the attempt to end without a model call. The `client.conversations.replies` call is in `handlers/messageHandler.js`. |
 | Numerator | Count of distinct `request_id` values with `handler_failed` where `failed_step = thread_context_loaded` and `source = message`. |
 | Denominator | M1 for the message journey. |
-| Cohort | Split by `channel_type` and `thread_reply`. |
+| Cohort | Split by `channel_type` and `thread_reply`. `channel_type` is `channel` for every event here until the manifest subscribes `message.im` and `message.groups`; the `group` and `dm` values describe the `/ask-ai` journey only. |
 | Reporting window | 7-day rolling, reported daily. |
 | Source of truth today | None. The single `catch` merges context failures, model failures, and reply failures into one `logger.error` line on `main`, so they cannot be separated after the fact. |
 | Source of truth after instrumentation | Event store, `failed_step` on `handler_failed`. |
