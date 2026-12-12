@@ -22,10 +22,12 @@ slack-ai-app/
 │   │   └── messageHandler.js
 │   └── services
 │       ├── analytics.js
+│       ├── installMarker.js
 │       └── openAiClient.js
 ├── scripts
 │   └── verify-analytics.mjs
 └── test
+    ├── activation.test.js
     ├── analytics.test.js
     └── messageHandlerBehavior.test.js
 ```
@@ -100,6 +102,7 @@ The Slack AI journey emits these events:
 
 | Event | When it fires |
 | --- | --- |
+| `first_run` | The app started with analytics enabled for the first time on this install. |
 | `message_received` | A person's message passed the bot and test-traffic filters. |
 | `thread_context_loaded` | The thread history was fetched, with `context_message_count`. |
 | `model_completion_finished` | The model call returned, with `duration_ms` and `outcome`. |
@@ -112,6 +115,10 @@ Payload rules:
 - Identity keeps the Slack team id readable, because it is the group key. A raw Slack user id is never sent: it becomes `user_key`, the first 32 hex characters of `HMAC-SHA256(ANALYTICS_USER_SALT, user id)`. The same person always maps to the same value, and the id cannot be reversed without the salt. With no salt configured, events carry `team_id` only, so team-level metrics still work and per-user metrics do not.
 - Event properties are an allow-list, so message text, prompts, model output, channel names, user names and secrets are never sent.
 - `model_completion_finished` and `reply_posted` carry `outcome`: `ok` for a real answer, `fallback` when the model returned no usable text and the app sent its fixed fallback reply. The reply text itself is unchanged.
+- `first_run` records only `day`, `team_id` when known, `user_key` when a salt is set, and `install_key`: the first 32 hex characters of `HMAC-SHA256(ANALYTICS_USER_SALT, install id)`, where the install id is a random value created on first start and kept in a local marker file. It groups one install without identifying a person.
+- The first-run marker is `data/analytics-install.json` under this directory (git-ignored). It holds the install id and the first `started` day, and it is what makes a restart emit nothing. Delete the file only when you want a new install counted. The marker is written only when analytics is on, so adding `ANALYTICS_API_KEY` later still emits the event.
+- `reply_posted` carries `first_reply_day` once per install, on the first reply with `outcome: ok`, so time to first reply can be measured against `first_run`.
+- `day` is the UTC calendar day (`YYYY-MM-DD`) on which the step started, so a journey that crosses midnight stays on its start day.
 - Message and reply lengths are reported as coarse buckets such as `1-200`, never as exact lengths.
 - Messages from bots, from a configured test channel or test user, and Slack retries of the same message `ts` produce no events. `/ask-ai` invocations from a configured test user are skipped too.
 - A failing analytics provider never delays or breaks a reply.
