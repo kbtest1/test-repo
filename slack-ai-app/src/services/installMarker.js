@@ -37,14 +37,22 @@ export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
       }
     },
 
-    /** Writes the marker only when no marker exists yet. */
+    /**
+     * Writes the marker only when no readable marker exists yet.
+     *
+     * A file that exists but cannot be parsed is treated as absent and
+     * rewritten, so one corrupt write does not disable the install event for
+     * good.
+     */
     claim(marker) {
       try {
         mkdirSync(dirname(filePath), { recursive: true });
         writeFileSync(filePath, serialize(marker), { flag: 'wx' });
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        if (error?.code !== 'EEXIST' || this.read()) return false;
+
+        return this.update(marker);
       }
     },
 

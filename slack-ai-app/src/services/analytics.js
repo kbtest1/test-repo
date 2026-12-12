@@ -162,13 +162,30 @@ export function createAnalytics({
     }
   }
 
+  // The install key is read from the marker once and kept: the marker only ever
+  // gains a first-reply day, so the value cannot change while the app runs.
+  let cachedInstallKey;
+  let cachedInstallKeyLoaded = false;
+
+  function currentInstallKey() {
+    if (!cachedInstallKeyLoaded) {
+      cachedInstallKeyLoaded = true;
+      const marker = installStore.read();
+      cachedInstallKey = marker?.install_id ? hashUserKey(marker.install_id, userSalt()) : undefined;
+    }
+
+    return cachedInstallKey;
+  }
+
   function identify({ teamId, userId } = {}) {
-    const salt = typeof env.ANALYTICS_USER_SALT === 'string' ? env.ANALYTICS_USER_SALT.trim() : '';
+    const salt = userSalt();
     const userKey = hashUserKey(userId, salt);
+    const key = currentInstallKey();
 
     return {
       ...(teamId ? { team_id: teamId } : {}),
-      ...(userKey ? { user_key: userKey } : {})
+      ...(userKey ? { user_key: userKey } : {}),
+      ...(key ? { install_key: key } : {})
     };
   }
 
@@ -181,10 +198,12 @@ export function createAnalytics({
       if (!config) return false;
 
       const clean = sanitizeProperties(properties);
+      // Identity order: team plus person, the team, the install, then a shared
+      // fallback. The install key keeps two team-less installs apart.
       const distinctId =
         clean.team_id && clean.user_key
           ? `${clean.team_id}:${clean.user_key}`
-          : clean.team_id || 'unknown-slack-identity';
+          : clean.team_id || clean.install_key || 'unknown-slack-identity';
       const send = transport ?? globalThis.fetch;
 
       if (typeof send !== 'function') return false;
@@ -253,6 +272,9 @@ export function createAnalytics({
 
       if (!claimed) return false;
 
+      cachedInstallKey = installKey ?? hashUserKey(installId, userSalt());
+      cachedInstallKeyLoaded = true;
+
       const accepted = capture(ANALYTICS_EVENTS.FIRST_RUN, {
         ...identify({ teamId, userId }),
         ...(installKey ? { install_key: installKey } : {}),
@@ -273,14 +295,15 @@ export function createAnalytics({
    * can carry `first_reply_day`. Returns undefined when this is not the first
    * reply or when no install marker exists. Call it only for counted traffic.
    */
-  function markFirstReply() {
+  function markFirstReply({ at } = {}) {
     try {
       if (!isEnabled()) return undefined;
 
       const marker = installStore.read();
       if (!marker || marker.first_reply_day) return undefined;
 
-      const day = utcDay(now());
+      // Defaults to the send instant; the handler passes the day it started.
+      const day = utcDay(at ?? now());
       if (!day) return undefined;
       if (!installStore.update({ ...marker, first_reply_day: day })) return undefined;
 

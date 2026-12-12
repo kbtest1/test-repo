@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, beforeEach } from 'node:test';
@@ -15,6 +15,7 @@ const { createFileInstallStore, createMemoryInstallStore } = await import(
   '../src/services/installMarker.js'
 );
 const { registerMessageHandler } = await import('../src/handlers/messageHandler.js');
+const { FALLBACK_REPLY } = await import('../src/services/openAiClient.js');
 
 const realFetch = globalThis.fetch;
 const INSTALL_ID_KEYS = ['install_id', 'first_run_at', 'first_run_day'];
@@ -30,6 +31,9 @@ const BLOCKED_PROPERTIES = [
 ];
 
 let sent = [];
+// Distinct from the hard-coded ts values a few tests use below: the handler
+// de-duplicates a journey by ts, so a repeated value would be dropped.
+let nextTs = 1000;
 const tempDirs = [];
 
 function recorder() {
@@ -241,4 +245,112 @@ test('the first successful reply carries the day of that reply', async () => {
   assert.equal(replies.length, 2);
   assert.equal(replies[0].body.properties.first_reply_day, utcDay(Date.now()));
   assert.equal('first_reply_day' in replies[1].body.properties, false, 'only the first reply');
+});
+
+function handlerHarness(analyticsClient, { complete = async () => 'assistant reply' } = {}) {
+  const handlers = {};
+
+  registerMessageHandler(
+    {
+      message: (fn) => {
+        handlers.message = fn;
+      },
+      command: () => {}
+    },
+    { complete, analyticsClient }
+  );
+
+  return (overrides = {}) => {
+    // The handler de-duplicates on the message ts, so every call needs a fresh
+    // value from the shared counter.
+    nextTs += 1;
+
+    return handlers.message({
+      message: {
+        type: 'message',
+        user: 'U1',
+        text: 'hello',
+        channel: 'C123',
+        ts: `1.${String(nextTs).padStart(3, '0')}`,
+        ...overrides
+      },
+      client: { conversations: { replies: async () => ({ messages: [] }) } },
+      say: async () => {},
+      logger: { error() {} },
+      context: { botUserId: 'UBOT', teamId: 'T123' }
+    });
+  };
+}
+
+test('the install key joins the install event to its replies', async () => {
+  const path = markerPath();
+  const analytics = client({ installStore: createFileInstallStore(path) });
+
+  analytics.recordFirstRun({ teamId: 'T123' });
+  await flush();
+
+  const run = handlerHarness(analytics);
+
+  await run();
+  await flush();
+
+  const firstRun = sent.find((request) => request.body.event === 'first_run');
+  const reply = sent.find((request) => request.body.event === 'reply_posted');
+
+  assert.match(firstRun.body.properties.install_key, /^[0-9a-f]{32}$/);
+  assert.equal(
+    reply.body.properties.install_key,
+    firstRun.body.properties.install_key,
+    'both events carry the same install key'
+  );
+  assert.equal(reply.body.properties.first_reply_day, utcDay(Date.now()));
+});
+
+test('a fallback reply does not consume the first reply day', async () => {
+  const store = createMemoryInstallStore();
+  const analytics = client({ installStore: store });
+
+  analytics.recordFirstRun({ teamId: 'T123' });
+  await flush();
+  sent = [];
+
+  const run = handlerHarness(analytics, { complete: async () => FALLBACK_REPLY });
+
+  await run();
+  await flush();
+
+  const reply = sent.find((request) => request.body.event === 'reply_posted');
+
+  assert.equal(reply.body.properties.outcome, 'fallback');
+  assert.equal('first_reply_day' in reply.body.properties, false);
+  assert.equal('first_reply_day' in store.read(), false, 'the marker stays open for the first real answer');
+});
+
+test('a reply without an install marker carries no first reply day', async () => {
+  const analytics = client({ installStore: createMemoryInstallStore() });
+  const run = handlerHarness(analytics);
+
+  await run();
+  await flush();
+
+  const reply = sent.find((request) => request.body.event === 'reply_posted');
+
+  assert.equal(reply.body.properties.outcome, 'ok');
+  assert.equal('first_reply_day' in reply.body.properties, false);
+});
+
+test('a corrupt marker file is rewritten instead of blocking the install event', async () => {
+  const path = markerPath();
+
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, 'not json');
+
+  const analytics = client({ installStore: createFileInstallStore(path) });
+
+  assert.equal(analytics.recordFirstRun({ teamId: 'T123' }), true);
+  await flush();
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.event, 'first_run');
+  assert.equal(client({ installStore: createFileInstallStore(path) }).recordFirstRun(), false, 'the marker is valid again');
 });

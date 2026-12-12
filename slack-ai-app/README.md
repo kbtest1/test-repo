@@ -116,8 +116,10 @@ Payload rules:
 - Event properties are an allow-list, so message text, prompts, model output, channel names, user names and secrets are never sent.
 - `model_completion_finished` and `reply_posted` carry `outcome`: `ok` for a real answer, `fallback` when the model returned no usable text and the app sent its fixed fallback reply. The reply text itself is unchanged.
 - `first_run` records only `day`, `team_id` when known, `user_key` when a salt is set, and `install_key`: the first 32 hex characters of `HMAC-SHA256(ANALYTICS_USER_SALT, install id)`, where the install id is a random value created on first start and kept in a local marker file. It groups one install without identifying a person.
+- Once the marker exists, every event carries the same `install_key`, so an install's events join across days. When no team id is known, `distinct_id` is the `install_key` instead of a shared placeholder, so two installs never merge.
+- There is no channel or user id at startup, so `ANALYTICS_TEST_CHANNEL_IDS` and `ANALYTICS_TEST_USER_IDS` cannot suppress `first_run`. For a smoke test, leave `ANALYTICS_API_KEY` empty, or delete the marker file afterwards.
 - The first-run marker is `data/analytics-install.json` under this directory (git-ignored). It holds the install id and the first `started` day, and it is what makes a restart emit nothing. Delete the file only when you want a new install counted. The marker is written only when analytics is on, so adding `ANALYTICS_API_KEY` later still emits the event.
-- `reply_posted` carries `first_reply_day` once per install, on the first reply with `outcome: ok`, so time to first reply can be measured against `first_run`.
+- `reply_posted` carries `first_reply_day` once per install, on the first reply with `outcome: ok`, so time to first reply is computable against `first_run` on the shared `install_key`.
 - `day` is the UTC calendar day (`YYYY-MM-DD`) on which the step started, so a journey that crosses midnight stays on its start day.
 - Message and reply lengths are reported as coarse buckets such as `1-200`, never as exact lengths.
 - Messages from bots, from a configured test channel or test user, and Slack retries of the same message `ts` produce no events. `/ask-ai` invocations from a configured test user are skipped too.

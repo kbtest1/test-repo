@@ -153,7 +153,8 @@ export function registerMessageHandler(
       const outcome = outcomeOf(responseText);
       // Only counted traffic can own the first reply, and a fallback answer is
       // not a successful reply.
-      const firstReplyDay = track && outcome === 'ok' ? analyticsClient.markFirstReply() : undefined;
+      const firstReplyDay =
+        track && outcome === 'ok' ? analyticsClient.markFirstReply({ at: startedAt }) : undefined;
 
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
@@ -212,7 +213,8 @@ export function registerMessageHandler(
       await respond({ text: responseText, response_type: 'in_channel' });
 
       const outcome = outcomeOf(responseText);
-      const firstReplyDay = track && outcome === 'ok' ? analyticsClient.markFirstReply() : undefined;
+      const firstReplyDay =
+        track && outcome === 'ok' ? analyticsClient.markFirstReply({ at: startedAt }) : undefined;
 
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
