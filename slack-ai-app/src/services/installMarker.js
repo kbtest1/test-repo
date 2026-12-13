@@ -5,15 +5,41 @@
 // small JSON file under the app's own data directory. Every operation swallows
 // its errors: a read-only disk must not stop the app from starting.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { accessSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// `<app>/data/analytics-install.json`, resolved from this file so the path does
-// not depend on the working directory. `data/` is git-ignored.
-export const DEFAULT_MARKER_PATH = fileURLToPath(
-  new URL('../../data/analytics-install.json', import.meta.url)
-);
+// `<app>/data`, resolved from this file so the path does not depend on the
+// working directory. `data/` is git-ignored.
+export const APP_DATA_DIR = fileURLToPath(new URL('../../data/', import.meta.url));
+
+const MARKER_FILE = 'analytics-install.json';
+
+/**
+ * Picks the marker path.
+ *
+ * `ANALYTICS_INSTALL_STATE_DIR` wins, then `<app>/data`. A production image can
+ * make `/app` read-only for the non-root user, so a directory that cannot be
+ * created or written falls back to the app user's home directory. The fallback
+ * keeps the install event measurable without a volume, but it lives in the
+ * container layer: set the variable and mount it when installs must survive a
+ * recreated container.
+ */
+export function resolveMarkerPath(env = process.env) {
+  const configured =
+    typeof env.ANALYTICS_INSTALL_STATE_DIR === 'string' ? env.ANALYTICS_INSTALL_STATE_DIR.trim() : '';
+  const dir = configured || APP_DATA_DIR;
+
+  try {
+    mkdirSync(dir, { recursive: true });
+    accessSync(dir, constants.W_OK);
+
+    return join(dir, MARKER_FILE);
+  } catch {
+    return join(homedir(), '.slack-ai-app', MARKER_FILE);
+  }
+}
 
 /**
  * Reads, claims and updates one marker file.
@@ -22,7 +48,17 @@ export const DEFAULT_MARKER_PATH = fileURLToPath(
  * moment cannot both emit the first-run event: exactly one write wins and the
  * other sees the file already present.
  */
-export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
+export function createFileInstallStore(filePath) {
+  // Resolved on first use, not at import: reading the module must not touch the
+  // filesystem.
+  let resolvedPath = filePath;
+
+  function target() {
+    if (resolvedPath === undefined) resolvedPath = resolveMarkerPath();
+
+    return resolvedPath;
+  }
+
   function serialize(marker) {
     return `${JSON.stringify(marker)}\n`;
   }
@@ -30,7 +66,7 @@ export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
   return {
     read() {
       try {
-        const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+        const parsed = JSON.parse(readFileSync(target(), 'utf8'));
         return parsed && typeof parsed === 'object' ? parsed : null;
       } catch {
         return null;
@@ -46,8 +82,8 @@ export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
      */
     claim(marker) {
       try {
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, serialize(marker), { flag: 'wx' });
+        mkdirSync(dirname(target()), { recursive: true });
+        writeFileSync(target(), serialize(marker), { flag: 'wx' });
         return true;
       } catch (error) {
         if (error?.code !== 'EEXIST' || this.read()) return false;
@@ -58,8 +94,8 @@ export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
 
     update(marker) {
       try {
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, serialize(marker));
+        mkdirSync(dirname(target()), { recursive: true });
+        writeFileSync(target(), serialize(marker));
         return true;
       } catch {
         return false;
@@ -69,7 +105,7 @@ export function createFileInstallStore(filePath = DEFAULT_MARKER_PATH) {
     /** Used only when the event could not be queued, so a later run can retry. */
     clear() {
       try {
-        rmSync(filePath);
+        rmSync(target());
         return true;
       } catch {
         return false;

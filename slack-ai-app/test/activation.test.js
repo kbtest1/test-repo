@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, beforeEach } from 'node:test';
 
@@ -11,7 +11,7 @@ process.env.OPENAI_API_KEY ??= 'test-key';
 const { ANALYTICS_EVENTS, createAnalytics, sanitizeProperties, utcDay } = await import(
   '../src/services/analytics.js'
 );
-const { createFileInstallStore, createMemoryInstallStore } = await import(
+const { createFileInstallStore, createMemoryInstallStore, resolveMarkerPath } = await import(
   '../src/services/installMarker.js'
 );
 const { registerMessageHandler } = await import('../src/handlers/messageHandler.js');
@@ -77,6 +77,13 @@ after(() => {
   delete process.env.ANALYTICS_USER_SALT;
 
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+
+  try {
+    unlinkSync(join(homedir(), '.slack-ai-app', 'analytics-install.json'));
+    rmSync(join(homedir(), '.slack-ai-app'), { recursive: true, force: true });
+  } catch {
+    // Nothing to clean up.
+  }
 });
 
 test('first_run fires once on the first run', async () => {
@@ -353,4 +360,36 @@ test('a corrupt marker file is rewritten instead of blocking the install event',
   assert.equal(sent.length, 1);
   assert.equal(sent[0].body.event, 'first_run');
   assert.equal(client({ installStore: createFileInstallStore(path) }).recordFirstRun(), false, 'the marker is valid again');
+});
+
+test('the marker directory comes from ANALYTICS_INSTALL_STATE_DIR', () => {
+  const dir = markerPath().replace(/\/analytics-install\.json$/, '');
+  const path = resolveMarkerPath({ ANALYTICS_INSTALL_STATE_DIR: dir });
+
+  assert.equal(path, join(dir, 'analytics-install.json'));
+});
+
+test('an unwritable data directory still emits first_run once', async () => {
+  // A regular file where the directory should be: creating the directory fails
+  // for every user, which is the same failure the production image hits.
+  const blocker = join(markerPath(), 'blocker');
+
+  mkdirSync(blocker, { recursive: true });
+  writeFileSync(join(blocker, 'file'), '');
+
+  const path = resolveMarkerPath({ ANALYTICS_INSTALL_STATE_DIR: join(blocker, 'file', 'state') });
+
+  assert.equal(path, join(homedir(), '.slack-ai-app', 'analytics-install.json'), 'falls back to home');
+
+  const first = client({ installStore: createFileInstallStore(path) });
+
+  assert.equal(first.recordFirstRun({ teamId: 'T123' }), true);
+  await flush();
+  assert.equal(sent.length, 1);
+
+  const restarted = client({ installStore: createFileInstallStore(path) });
+
+  assert.equal(restarted.recordFirstRun({ teamId: 'T123' }), false);
+  await flush();
+  assert.equal(sent.length, 1, 'the fallback marker dedupes a restart too');
 });
