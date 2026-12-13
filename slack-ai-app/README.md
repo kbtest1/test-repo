@@ -86,9 +86,10 @@ Analytics is off by default. When `ANALYTICS_API_KEY` is empty, every capture ca
 
 - `ANALYTICS_API_KEY` – Project API key of a PostHog-compatible capture endpoint. Enables tracking when set.
 - `ANALYTICS_HOST` – Capture endpoint base URL. Defaults to `https://us.i.posthog.com`. Events are POSTed to `<ANALYTICS_HOST>/capture/`. It must use `https:`; plain `http:` is accepted only for `localhost` and `127.0.0.1`.
-- `ANALYTICS_USER_SALT` – Secret salt for hashing Slack user ids into the `user_key` property. Required for per-user metrics. Use a long random value and keep it stable: a new salt splits user history.
+- `ANALYTICS_USER_SALT` – Secret salt for hashing Slack user ids into the `user_key` property. Required for per-user metrics, and also required for `install_key`: without it a `first_run` event carries no install key, so install counts and the install→first-reply join cannot be computed. Without it, events carry the team id only. Use a long random value and keep it stable: a new salt splits user history.
 - `ANALYTICS_TEST_CHANNEL_IDS` – Comma-separated Slack channel ids that are never tracked.
 - `ANALYTICS_TEST_USER_IDS` – Comma-separated Slack user ids that are never tracked.
+- `ANALYTICS_INSTALL_STATE_DIR` – Directory of the first-run marker that makes `first_run` fire once. Defaults to `data/` next to the app, then to `~/.slack-ai-app/` when that directory cannot be written.
 
 To check delivery as soon as a key exists:
 
