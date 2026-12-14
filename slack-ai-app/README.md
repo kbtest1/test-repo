@@ -99,6 +99,23 @@ npm run verify:analytics
 
 The command sends one `message_received` event for the test identity `T_VERIFY_ANALYTICS` / `U_VERIFY_ANALYTICS`, prints the HTTP status and the provider response, and exits non-zero when no key is configured or the request fails. It proves the transport and that the endpoint accepts the event. It does not prove dashboard rendering, property typing, or that the event reaches a specific insight.
 
+To prove the activation join end to end, offline and without a provider:
+
+```bash
+cd slack-ai-app && npm run proof:activation
+```
+
+The command starts a capture stub on `127.0.0.1`, runs the real startup path and
+the real message handler as separate app processes against a temporary marker
+directory, appends every received POST body to NDJSON, loads that file into a
+PostHog-shaped table with the mapping view `events`, and runs
+`docs/analytics/activation-queries.sql` unchanged. It prints the A1 rows for the
+1-day and 7-day windows, the unkeyed install count, and the per-event columns the
+wire left NULL. It exits non-zero unless both mutation controls change the
+printed values: a run with no `ANALYTICS_USER_SALT` must report `n/a` with a
+visible unkeyed count, and a copy of the query with the 1-day window widened to
+2 days must move an activated count. It needs no network, no key and no merge.
+
 The Slack AI journey emits these events:
 
 | Event | When it fires |
