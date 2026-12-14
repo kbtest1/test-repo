@@ -1,6 +1,7 @@
 -- Self-check for kpi-queries.sql.
 --
 -- Run: sqlite3 /tmp/kpi.db < docs/analytics/kpi-queries-check.sql
+-- python3 -c "import sqlite3,functools as F;c=sqlite3.connect(':memory:');L=F.reduce(lambda a,l:(a[:-1]+[a[-1]+l,'']) if sqlite3.complete_statement(a[-1]+l) else a[:-1]+[a[-1]+l],open('docs/analytics/kpi-queries-check.sql'),['']);[print('\n'.join('|'.join(map(str,r)) for r in q.fetchall())) if (q:=c.execute(s)).description else None for s in L if s.strip()]"  # no sqlite3 CLI needed: Python 3.8+ stdlib, checked on 3.12
 --
 -- The file spans 2026-11-26 to 2026-11-30, including zero-traffic days, and
 -- runs the seven reference queries from kpi-queries.sql over that fixture,

@@ -143,16 +143,55 @@ One operational gap remains after #27: the analytics client is inert until
 ## Uncovered KPI families
 
 M1 to M7 measure whether the Slack bot answers, quickly and without failing. They do
-not measure adoption, activation, retention, or revenue. None of those four families
-can be computed from the events #27 ships, and each stays unmeasured for a different
-reason. No value below is zero; each is unknown.
+not measure adoption, activation, retention, or revenue. None of the four can be
+computed from data on `main`, and each stays unmeasured for a different reason. No
+value below is zero; each is unknown.
 
-| KPI family | Question it answers | What the data would need | Why it is uncovered today |
+| KPI family | Question it answers | What the data would need | State today |
 | --- | --- | --- | --- |
-| Adoption | How many workspaces and people start using the bot, and how fast? | Team-level breadth per day: distinct `team_id` values and distinct `user_key` values per team over a stable reporting window. | `message_received` carries `team_id`, but nothing lands anywhere: no event is on `main`, no provider is confirmed, and no `ANALYTICS_API_KEY` exists. `user_key` is also omitted unless `ANALYTICS_USER_SALT` is set, so per-person breadth has no identity at all. |
-| Activation | Of the people who arrive, how many reach the value moment, an answer in the thread, in their first session? | A first-seen marker per `user_key` plus M2's reply outcome, joined on the same UTC day boundary. | There is no first-seen event and no cohort key; `user_key` is optional; and with no destination there is no multi-day history in which to define "first". |
-| Retention | Do the same people come back on a later day or week? | Stable per-person identity across days, a cohort window, and an explicit consent decision for user-level history. | Same identity limit as activation, plus a policy gap: returning-user history needs a written consent rule from the owner, and the trailing window cannot be computed without landed events. |
-| Revenue | Does usage turn into money? | A billing or plan event with workspace id, plan, and amount, joined from the billing system, not from product analytics. | The product has no revenue mechanism: no plan, billing, payment, or trial step exists in `slack-ai-app/` or `website/`, and the closing CTA has no destination. There is nothing to count until a paid path ships. |
+| Adoption | How many workspaces and people start using the bot, and how fast? | Team-level breadth per day: distinct `team_id` values and distinct `user_key` values per team over a stable reporting window. | No definition, no query and no proof. `message_received` carries `team_id`, but nothing lands anywhere: no event is on `main`, no provider is confirmed, and no `ANALYTICS_API_KEY` exists. `user_key` is also omitted unless `ANALYTICS_USER_SALT` is set, so per-person breadth has no identity at all. |
+| Activation | Of the workspaces that first start the bot, how many reach the value moment, an answer in the thread, within a day? | An install marker that survives restarts, a first-run day per install, and a reply outcome joined on the same install key. | Defined as A1 in https://github.com/kbtest1/test-repo/pull/35, which is still a draft, and proven on synthetic capture traffic. Still uncomputable: `first_run`, `install_key` and `first_reply_day` are not on `main`, and no provider or salt is configured. |
+| Retention | Do the same installs come back for another counted reply on a later day or week? | Stable install identity across days, a cohort window, and a reply day that survives the UTC midnight boundary. | Defined as R1 and R7 on the branch `vorflux/retention-definition`, which has no pull request, and proven on 10 synthetic installs. Still uncomputable, for the same landing prerequisites as activation. |
+| Revenue | Does usage turn into money? | A billing or plan event with workspace id, plan, and amount, joined from the billing system, not from product analytics. | No definition and nothing to measure: there is no plan, billing, payment, or trial step in `slack-ai-app/` or `website/`, and the closing CTA has no destination. |
+
+### Activation and retention now have definitions
+
+Activation is defined as **A1** in
+https://github.com/kbtest1/test-repo/pull/35, in `docs/analytics/activation-definition.md`.
+The pull request is a draft, it stacks on `vorflux/slack-ai-app-analytics`, and it sits
+outside the seven-pull-request landing order that ends at #28. Its head is `e8bf1f76`.
+A1 is the share of installs that reach a first counted reply within one day of install:
+`recordFirstRun()` writes a `first_run` row with `day` and `install_key`, and
+`markFirstReply()` writes `first_reply_day` on the counted `reply_posted`, so both rows
+join on the same install key. `npm run proof:activation`, which runs
+`scripts/proof-activation-join.mjs` over the shipped capture path, prints `RESULT ok`
+with 19 of 19 checks passing. A1 reads 50.0% on its one synthetic install day, and both
+controls change a printed value: removing the salt turns the keyed installs into unkeyed
+ones, and widening the 1-day window moves one install from unactivated to activated.
+That is **single-run synthetic traffic, not a production number**. The activation gap
+stays open until #35 lands, and #35 needs #27 as well.
+
+Retention is defined as **R1** (D1) and **R7** (D7) on the branch
+`vorflux/retention-definition`, which has no pull request. Its head is `05dc1fd`. R1 is
+the share of keyed installs that post a counted reply one UTC day after install, and R7
+is the same for seven days after install. `first_run` supplies the install day and the
+`ts` of `reply_posted` supplies the return day, because `reply_posted` does not yet
+carry a `day` property. `docs/analytics/retention-queries-check.sql` passes with
+`TOTAL|38|38|0|PASS`, and `npm run proof:retention` proves the same queries on the
+capture wire: R1 reads 20.0% and R7 reads 30.0% on 10 synthetic installs. Ten installs
+is a **small sample**, so both percentages stay withheld from publication until a
+cohort reaches 30 installs. That is synthetic traffic, not a production number.
+
+Neither definition changes the count at the top of this page. They add no file to this
+pull request, and no step is tracked on `main`.
+
+The largest remaining verified gap is **adoption**. Activation and retention now each
+have a definition, a query and a proof, even though neither can run on real data yet.
+Adoption has none of the three: nothing defines a first-seen team or a first-seen
+person, nothing queries `team_id` and `user_key` for breadth, and no proof shows the
+result on any wire. Even after #27 lands, the adoption question stays unanswerable.
+Revenue is a different kind of gap: the product has no paid path, so there is nothing
+to count until that ships.
 
 Two consequences follow. First, the nearest existing metrics are proxies, not family
 metrics: M1 counts messages, not adopting teams; M2 is a per-attempt success rate, not
@@ -168,6 +207,10 @@ proves each one against a synthetic fixture. M8, M9, and M10 are defined in
 `metric-definitions.md` but have no query: they need a working website journey
 before they can count anything, and a confirmed analytics provider before any
 statement can run against real data.
+
+The activation and retention queries are not in this pull request. They live in
+#35 and on `vorflux/retention-definition`, beside their definitions, as described
+under [Uncovered KPI families](#uncovered-kpi-families).
 
 Six of the `events` columns exist only in #31: `request_id`, `channel_type`,
 `model`, `slack_ok`, `error_class`, and `latency_ms`. Every statement counts
