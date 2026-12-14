@@ -159,7 +159,8 @@ value below is zero; each is unknown.
 Activation is defined as **A1** in
 https://github.com/kbtest1/test-repo/pull/35, in `docs/analytics/activation-definition.md`.
 The pull request is a draft, it stacks on `vorflux/slack-ai-app-analytics`, and it sits
-outside the seven-pull-request landing order that ends at #28. Its head is `e8bf1f76`.
+outside the seven-pull-request landing order that ends at #28. The branch is
+`vorflux/activation-events`, and the figures below were read on 2026-12-14.
 A1 is the share of installs that reach a first counted reply within one day of install:
 `recordFirstRun()` writes a `first_run` row with `day` and `install_key`, and
 `markFirstReply()` writes `first_reply_day` on the counted `reply_posted`, so both rows
@@ -172,7 +173,8 @@ That is **single-run synthetic traffic, not a production number**. The activatio
 stays open until #35 lands, and #35 needs #27 as well.
 
 Retention is defined as **R1** (D1) and **R7** (D7) on the branch
-`vorflux/retention-definition`, which has no pull request. Its head is `05dc1fd`. R1 is
+`vorflux/retention-definition`, which has no pull request. The figures below were
+read on 2026-12-14. R1 is
 the share of keyed installs that post a counted reply one UTC day after install, and R7
 is the same for seven days after install. `first_run` supplies the install day and the
 `ts` of `reply_posted` supplies the return day, because `reply_posted` does not yet
