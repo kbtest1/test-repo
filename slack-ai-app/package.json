@@ -9,7 +9,8 @@
     "dev": "nodemon src/index.js",
     "test": "node --test",
     "verify:analytics": "node scripts/verify-analytics.mjs",
-    "proof:activation": "node scripts/proof-activation-join.mjs"
+    "proof:activation": "node scripts/proof-activation-join.mjs",
+    "proof:retention": "node scripts/proof-retention.mjs"
   },
   "keywords": [
     "slack",

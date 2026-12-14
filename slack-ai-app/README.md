@@ -116,6 +116,23 @@ printed values: a run with no `ANALYTICS_USER_SALT` must report `n/a` with a
 visible unkeyed count, and a copy of the query with the 1-day window widened to
 2 days must move an activated count. It needs no network, no key and no merge.
 
+To prove the retention joins (`docs/analytics/retention-definition.md`) the same
+way:
+
+```bash
+cd slack-ai-app && npm run proof:retention
+```
+
+The command uses the same stub, the same child-process app runs and the same
+mapping view `events`, then runs `docs/analytics/retention-queries.sql` unchanged.
+It stages one install day where a reply lands on the next UTC day, one install
+that never returns, one fallback reply and one day-7 reply, and prints the R1 and
+R7 rows. It exits non-zero unless both controls change a value: no
+`ANALYTICS_USER_SALT` must report `n/a` with a visible unkeyed count, and a copy
+of the query with the D1 window widened to 2 days must raise the retained count.
+The retention check file runs either through the `sqlite3` CLI or, where that is
+absent, through `python3 scripts/run-sqlite-check.py ../docs/analytics/retention-queries-check.sql`.
+
 The Slack AI journey emits these events:
 
 | Event | When it fires |
