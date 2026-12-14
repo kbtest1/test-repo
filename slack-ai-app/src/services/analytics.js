@@ -6,7 +6,8 @@
 // never leaves raw. It is replaced by a salted hash (`user_key`), so the same
 // person maps to the same value without the id being reversible.
 
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
+import { createFileInstallStore } from './installMarker.js';
 
 const DEFAULT_HOST = 'https://us.i.posthog.com';
 const MAX_STRING_LENGTH = 120;
@@ -14,6 +15,7 @@ const REQUEST_TIMEOUT_MS = 2000;
 const USER_KEY_LENGTH = 32;
 
 export const ANALYTICS_EVENTS = Object.freeze({
+  FIRST_RUN: 'first_run',
   MESSAGE_RECEIVED: 'message_received',
   THREAD_CONTEXT_LOADED: 'thread_context_loaded',
   MODEL_COMPLETION_FINISHED: 'model_completion_finished',
@@ -27,6 +29,9 @@ export const ANALYTICS_EVENTS = Object.freeze({
 const ALLOWED_PROPERTY_KEYS = [
   'team_id',
   'user_key',
+  'install_key',
+  'day',
+  'first_reply_day',
   'source',
   'outcome',
   'failed_step',
@@ -38,6 +43,40 @@ const ALLOWED_PROPERTY_KEYS = [
   'response_length_bucket',
   'context_message_count'
 ];
+
+/**
+ * UTC calendar day of an instant, as `YYYY-MM-DD`.
+ *
+ * The day of an event is the day its step *started*, so a journey that crosses
+ * midnight stays on its start day.
+ */
+export function utcDay(instant = Date.now()) {
+  const date = instant instanceof Date ? instant : new Date(instant);
+
+  if (Number.isNaN(date.getTime())) return undefined;
+
+  return date.toISOString().slice(0, 10);
+}
+
+function idList(value) {
+  return new Set(
+    String(value ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  );
+}
+
+/**
+ * The single test-traffic rule: a configured test channel or test user is never
+ * tracked. Every event, including the install event, goes through it.
+ */
+export function isTestTraffic({ channel, user } = {}, env = process.env) {
+  if (channel && idList(env.ANALYTICS_TEST_CHANNEL_IDS).has(channel)) return true;
+  if (user && idList(env.ANALYTICS_TEST_USER_IDS).has(user)) return true;
+
+  return false;
+}
 
 /** Coarse length bucket, so exact message sizes never leave the process. */
 export function bucketTextLength(text) {
@@ -79,7 +118,12 @@ export function sanitizeProperties(properties = {}) {
 }
 
 /** Creates a client. Everything is injectable so tests run without a network. */
-export function createAnalytics({ env = process.env, fetchImpl, now = () => Date.now() } = {}) {
+export function createAnalytics({
+  env = process.env,
+  fetchImpl,
+  now = () => Date.now(),
+  installStore = createFileInstallStore()
+} = {}) {
   const transport = fetchImpl;
 
   // Resolved per call: dotenv may load .env after import, and tests change the
@@ -118,13 +162,30 @@ export function createAnalytics({ env = process.env, fetchImpl, now = () => Date
     }
   }
 
+  // The install key is read from the marker once and kept: the marker only ever
+  // gains a first-reply day, so the value cannot change while the app runs.
+  let cachedInstallKey;
+  let cachedInstallKeyLoaded = false;
+
+  function currentInstallKey() {
+    if (!cachedInstallKeyLoaded) {
+      cachedInstallKeyLoaded = true;
+      const marker = installStore.read();
+      cachedInstallKey = marker?.install_id ? hashUserKey(marker.install_id, userSalt()) : undefined;
+    }
+
+    return cachedInstallKey;
+  }
+
   function identify({ teamId, userId } = {}) {
-    const salt = typeof env.ANALYTICS_USER_SALT === 'string' ? env.ANALYTICS_USER_SALT.trim() : '';
+    const salt = userSalt();
     const userKey = hashUserKey(userId, salt);
+    const key = currentInstallKey();
 
     return {
       ...(teamId ? { team_id: teamId } : {}),
-      ...(userKey ? { user_key: userKey } : {})
+      ...(userKey ? { user_key: userKey } : {}),
+      ...(key ? { install_key: key } : {})
     };
   }
 
@@ -137,10 +198,12 @@ export function createAnalytics({ env = process.env, fetchImpl, now = () => Date
       if (!config) return false;
 
       const clean = sanitizeProperties(properties);
+      // Identity order: team plus person, the team, the install, then a shared
+      // fallback. The install key keeps two team-less installs apart.
       const distinctId =
         clean.team_id && clean.user_key
           ? `${clean.team_id}:${clean.user_key}`
-          : clean.team_id || 'unknown-slack-identity';
+          : clean.team_id || clean.install_key || 'unknown-slack-identity';
       const send = transport ?? globalThis.fetch;
 
       if (typeof send !== 'function') return false;
@@ -172,7 +235,85 @@ export function createAnalytics({ env = process.env, fetchImpl, now = () => Date
     }
   }
 
-  return { capture, identify, isEnabled };
+  function userSalt() {
+    return typeof env.ANALYTICS_USER_SALT === 'string' ? env.ANALYTICS_USER_SALT.trim() : '';
+  }
+
+  /**
+   * Emits `first_run` the first time the app starts with analytics enabled.
+   *
+   * The marker file is the dedupe rule: once claimed, a restart finds it and
+   * emits nothing. The marker is written only when analytics is on, so an app
+   * that starts without a key still gets its event when a key is added.
+   *
+   * Payload: `day`, `team_id` when known, `user_key` and `install_key` when the
+   * salt allows. The install key hashes a random per-install id with the same
+   * salt as `user_key`, so it groups an install without identifying anyone.
+   */
+  function recordFirstRun({ teamId, userId, channel } = {}) {
+    try {
+      const startedAt = now();
+
+      if (!isEnabled()) return false;
+      if (isTestTraffic({ channel, user: userId }, env)) return false;
+      if (installStore.read()) return false;
+
+      const day = utcDay(startedAt);
+      if (!day) return false;
+
+      const installId = randomBytes(16).toString('hex');
+      const installKey = hashUserKey(installId, userSalt());
+      const claimed = installStore.claim({
+        version: 1,
+        install_id: installId,
+        first_run_at: new Date(startedAt).toISOString(),
+        first_run_day: day
+      });
+
+      if (!claimed) return false;
+
+      cachedInstallKey = installKey ?? hashUserKey(installId, userSalt());
+      cachedInstallKeyLoaded = true;
+
+      const accepted = capture(ANALYTICS_EVENTS.FIRST_RUN, {
+        ...identify({ teamId, userId }),
+        ...(installKey ? { install_key: installKey } : {}),
+        day
+      });
+
+      // Nothing was queued, so let a later start try again.
+      if (!accepted) installStore.clear();
+
+      return accepted;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Records the day of the first successful reply and returns it, so the reply
+   * can carry `first_reply_day`. Returns undefined when this is not the first
+   * reply or when no install marker exists. Call it only for counted traffic.
+   */
+  function markFirstReply({ at } = {}) {
+    try {
+      if (!isEnabled()) return undefined;
+
+      const marker = installStore.read();
+      if (!marker || marker.first_reply_day) return undefined;
+
+      // Defaults to the send instant; the handler passes the day it started.
+      const day = utcDay(at ?? now());
+      if (!day) return undefined;
+      if (!installStore.update({ ...marker, first_reply_day: day })) return undefined;
+
+      return day;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return { capture, identify, isEnabled, recordFirstRun, markFirstReply };
 }
 
 /** Process-wide client configured from the environment. */

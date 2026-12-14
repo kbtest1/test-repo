@@ -97,6 +97,7 @@ test('a normal message emits the journey in order and leaks no message text', as
 
   // The full vocabulary, in journey order.
   assert.deepEqual(Object.values(ANALYTICS_EVENTS), [
+    'first_run',
     'message_received',
     'thread_context_loaded',
     'model_completion_finished',
