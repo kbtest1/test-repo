@@ -151,7 +151,7 @@ value below is zero; each is unknown.
 
 | KPI family | Question it answers | What the data would need | State today |
 | --- | --- | --- | --- |
-| Adoption | How many workspaces and people start using the bot, and how fast? | Team-level breadth per day: distinct `team_id` values and distinct `user_key` values per team over a stable reporting window. | No definition, no query and no proof. `message_received` carries `team_id`, but nothing lands anywhere: no event is on `main`, no provider is confirmed, and no `ANALYTICS_API_KEY` exists. `user_key` is also omitted unless `ANALYTICS_USER_SALT` is set, so per-person breadth has no identity at all. |
+| Adoption | How many workspaces and people start using the bot, and how fast? | Team-level breadth per day: distinct `team_id` values and distinct `user_key` values per team over a stable reporting window. | Defined as A-D1, A-W1, A-N1 and A-P1 in https://github.com/kbtest1/test-repo/pull/36, and proven on synthetic capture traffic. Still uncomputable on real data: no event is on `main`, no provider is confirmed, and no `ANALYTICS_API_KEY` exists. `user_key` is also omitted unless `ANALYTICS_USER_SALT` is set, so per-person breadth has no identity at all. |
 | Activation | Of the workspaces that first start the bot, how many reach the value moment, an answer in the thread, within a day? | An install marker that survives restarts, a first-run day per install, and a reply outcome joined on the same install key. | Defined as A1 in https://github.com/kbtest1/test-repo/pull/35, which is still a draft, and proven on synthetic capture traffic. Still uncomputable: `first_run`, `install_key` and `first_reply_day` are not on `main`, and no provider or salt is configured. |
 | Retention | Do the same installs come back for another counted reply on a later day or week? | Stable install identity across days, a cohort window, and a reply day that survives the UTC midnight boundary. | Defined as R1 and R7 on the branch `vorflux/retention-definition`, which has no pull request, and proven on 10 synthetic installs. Still uncomputable, for the same landing prerequisites as activation. |
 | Revenue | Does usage turn into money? | A billing or plan event with workspace id, plan, and amount, joined from the billing system, not from product analytics. | No definition and nothing to measure: there is no plan, billing, payment, or trial step in `slack-ai-app/` or `website/`, and the closing CTA has no destination. |
@@ -189,13 +189,28 @@ cohort reaches 30 installs. That is synthetic traffic, not a production number.
 Neither definition changes the count at the top of this page. They add no file to this
 pull request, and no step is tracked on `main`.
 
-The largest remaining verified gap is **adoption**. Activation and retention now each
-have a definition, a query and a proof, even though neither can run on real data yet.
-Adoption has none of the three: nothing defines a first-seen team or a first-seen
-person, nothing queries `team_id` and `user_key` for breadth, and no proof shows the
-result on any wire. Even after #27 lands, the adoption question stays unanswerable.
-Revenue is a different kind of gap: the product has no paid path, so there is nothing
-to count until that ships.
+Adoption is defined as **A-D1** (daily active teams), **A-W1** (trailing 7-day active
+teams), **A-N1** (new teams) and **A-P1** (people per active team) in
+https://github.com/kbtest1/test-repo/pull/36, on the branch
+`vorflux/adoption-definition`, which stacks on `vorflux/slack-ai-app-analytics`. All four
+read `message_received` and nothing else: A-D1 counts distinct `team_id` values per UTC
+day, A-W1 widens that to the 7 UTC days ending on the reported day, and A-N1 counts a
+team on its first `message_received` in the store. `docs/analytics/adoption-queries-check.sql`
+passes with `TOTAL|46|46|0|PASS`, and `npm run proof:adoption` runs the shipped statements
+over captured bodies and prints `RESULT ok`. Both figures are **single-run synthetic
+capture traffic, not production numbers.** Two limits travel with the results: A-N1's
+"new" means first observed in the store, not first installed, because #27 emits no
+install marker, so the first observed day over-reports. A-P1 is uncomputable when
+`ANALYTICS_USER_SALT` is unset, because then no `user_key` exists at all; the statement
+prints NULL and names that state instead of reporting zero people.
+
+Adoption has now gone exactly as far as activation and retention, and the same
+prerequisite blocks all three. **The largest remaining verified gap is that no family
+metric runs on real data.** Every one of them has a definition, a query and a proof that
+pass on synthetic traffic, and none has a destination: no provider is confirmed, no
+project exists, and no `ANALYTICS_API_KEY` is set, so each store these statements would
+read is empty. Revenue is not the gap to close next, and no analytics change can close
+it: there is no paid path, so there is nothing to count until one ships.
 
 Two consequences follow. First, the nearest existing metrics are proxies, not family
 metrics: M1 counts messages, not adopting teams; M2 is a per-attempt success rate, not
@@ -212,8 +227,10 @@ proves each one against a synthetic fixture. M8, M9, and M10 are defined in
 before they can count anything, and a confirmed analytics provider before any
 statement can run against real data.
 
-The activation and retention queries are not in this pull request. They live in
-#35 and on `vorflux/retention-definition`, beside their definitions, as described
+The adoption, activation and retention queries are not in this pull request. Adoption's
+live in https://github.com/kbtest1/test-repo/pull/36, activation's in
+https://github.com/kbtest1/test-repo/pull/35, and retention's on
+`vorflux/retention-definition`, each beside its definition, as described
 under [Uncovered KPI families](#uncovered-kpi-families).
 
 Six of the `events` columns exist only in #31: `request_id`, `channel_type`,
