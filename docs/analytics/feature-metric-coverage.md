@@ -253,9 +253,9 @@ so a reader sees which KPIs are trustworthy before reading a number. On a store
 fed by that order only M1 is computable: its count comes from the attempt key
 alone, and its `channel_type` and `thread_reply` splits read `unknown`. M2 to M7
 read `not computable`, because `slack_ok`, `latency_ms`, `error_class`, `model`,
-and `channel_type` are absent, and a metric that cannot be computed must not
-print a number a report can quote. Without that guard M2 would print 0.0% rather
-than nothing.
+`channel_type`, and `request_id` are absent, and a metric that cannot be
+computed must not print a number a report can quote. Without that guard M2 would
+print 0.0% rather than nothing.
 
 `kpi-queries-check.sql` proves the statements against a fixture that carries
 every #31 field. `kpi-queries-check-no31.sql` proves them against a store
