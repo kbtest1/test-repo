@@ -353,6 +353,10 @@ SELECT 'no31 preflight M1 field state' AS metric,
 -- then print a real number.
 UPDATE events SET slack_ok = 'true', channel_type = 'dm', model = 'gpt-4o-mini', latency_ms = 100;
 UPDATE events SET error_class = 'timeout' WHERE event_name = 'handler_failed';
+-- #31 keys every event of an attempt with one `request_id`. Give each attempt
+-- its own value, so the M7 gate reads the field and the rows stay one group
+-- per attempt. The reply inserted below keeps a NULL `request_id` on purpose.
+UPDATE events SET request_id = 'req-' || user_key WHERE user_key IN ('k7', 'k8', 'k9');
 INSERT INTO events (event_name, distinct_id, request_id, team_id, user_key, source, outcome, failed_step, error_class, latency_ms, duration_ms, slack_ok, thread_reply, channel_type, model, message_length_bucket, response_length_bucket, context_message_count, ts) VALUES
 ('reply_posted', 'T02:k7', NULL, 'T02', 'k7', 'message', 'ok', NULL, NULL, 120, NULL, 'true', 'false', 'dm', NULL, NULL, 'short', NULL, '2026-12-01T09:00:03Z');
 
@@ -372,6 +376,7 @@ SELECT
     CASE WHEN has_slack_ok = 1 THEN 'computable' ELSE 'not computable' END AS m2,
     CASE WHEN has_latency_ms = 1 THEN 'computable' ELSE 'not computable' END AS m3,
     CASE WHEN has_error_class = 1 THEN 'computable' ELSE 'not computable' END AS m4,
+    CASE WHEN has_model = 1 THEN 'computable' ELSE 'not computable' END AS m5,
     CASE WHEN has_channel_type = 1 THEN 'computable' ELSE 'not computable' END AS m6,
     CASE WHEN has_request_id = 1 THEN 'computable' ELSE 'not computable' END AS m7
 FROM probe;
@@ -388,12 +393,16 @@ SELECT 'after fields preflight M4' AS metric, m4 AS value,
        CASE WHEN m4 = 'computable' THEN 'PASS' ELSE 'FAIL' END AS result
 FROM no31_preflight_after;
 
+SELECT 'after fields preflight M5' AS metric, m5 AS value,
+       CASE WHEN m5 = 'computable' THEN 'PASS' ELSE 'FAIL' END AS result
+FROM no31_preflight_after;
+
 SELECT 'after fields preflight M6' AS metric, m6 AS value,
        CASE WHEN m6 = 'computable' THEN 'PASS' ELSE 'FAIL' END AS result
 FROM no31_preflight_after;
 
 SELECT 'after fields preflight M7' AS metric, m7 AS value,
-       CASE WHEN m7 = 'not computable' THEN 'PASS' ELSE 'FAIL' END AS result
+       CASE WHEN m7 = 'computable' THEN 'PASS' ELSE 'FAIL' END AS result
 FROM no31_preflight_after;
 
 -- M3 with a real latency sample: one completion with outcome ok, so n = 1 and
@@ -409,6 +418,10 @@ SELECT 'after fields M3 p50' AS metric,
 -- The cost of the fallback key, stated as a number. The reply is a second
 -- handled event on N1, and its timestamp differs, so M1 counts it as a fourth
 -- attempt: the over-report direction from the header.
+--
+-- The reply row's NULL `request_id` is deliberate, not an oversight: it is the
+-- fallback-over-count control. Keyed like its attempt it would fold into N1 and
+-- the count would read 3, so it stays unkeyed on this one row.
 SELECT 'after fields M1 over-counts' AS metric,
        COALESCE((SELECT COUNT(*) FROM (
            SELECT COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt

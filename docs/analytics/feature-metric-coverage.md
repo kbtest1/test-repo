@@ -260,8 +260,12 @@ than nothing.
 `kpi-queries-check.sql` proves the statements against a fixture that carries
 every #31 field. `kpi-queries-check-no31.sql` proves them against a store
 without those fields: M1 counts three attempts through the fallback key where the
-`request_id` key counted one, the preflight marks M2 to M7 as not computable, and
-the same store flips them to computable once the fields are present.
+`request_id` key counted one, and the preflight marks M2 to M7 as not computable
+there. Each gate flips to `computable` once its own field is present: `slack_ok`
+for M2, `latency_ms` for M3, `error_class` for M4, `model` for M5,
+`channel_type` for M6, and `request_id` for M7. One cost remains: keyed by the
+fallback, one attempt with a second handled event counts twice, so M1
+over-reports its total.
 
 ## Questions that cannot be answered today
 
