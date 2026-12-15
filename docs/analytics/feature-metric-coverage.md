@@ -2,10 +2,12 @@
 
 Scope: `slack-ai-app/` (Slack Bolt + OpenAI bot) and `website/` (static landing page).
 
-Baseline: `main` at `b55a463`, read on 2026-11-28, plus the analytics code in
-https://github.com/kbtest1/test-repo/pull/27 (head `a112056`) and its stacked
-correction https://github.com/kbtest1/test-repo/pull/31, the commit that adds
-the bounded fields (`2a44f18`, atop #27). The `slack-ai-app` references below
+Baseline: `main`, read on 2026-11-28, plus the analytics code in
+https://github.com/kbtest1/test-repo/pull/27, on branch
+`vorflux/slack-ai-app-analytics`, and its stacked correction
+https://github.com/kbtest1/test-repo/pull/31, on branch
+`vorflux/kpi-schema-gap`, the commit that adds the bounded fields atop
+#27. Both branches were read on 2026-12-15. The `slack-ai-app` references below
 name symbols instead of line numbers, so they stay correct through every
 stacked merge.
 
@@ -22,18 +24,18 @@ the denominator.
 ## How the tracking state was checked
 
 This inventory is based on reading the code, not on assumption. The checks below
-were run against tracked files at `b55a463`; the last column states what #27
-changes.
+were run against the tracked files of `main` on the read date; the last column
+states what #27 changes.
 
 | Check | Method | Result |
 | --- | --- | --- |
-| Analytics or telemetry library | Search of all tracked files for known analytics names (pattern below) | No matches at `b55a463`; #27 adds `slack-ai-app/src/services/analytics.js`, a PostHog-compatible client over `fetch` with no new dependency |
+| Analytics or telemetry library | Search of all tracked files for known analytics names (pattern below) | No matches on `main` at the read date; #27 adds `slack-ai-app/src/services/analytics.js`, a PostHog-compatible client over `fetch` with no new dependency |
 | Event attributes in the page markup | `git grep -n "data-" -- website` | No matches |
 | Instrumentation dependencies | `slack-ai-app/package.json` | Only `@slack/bolt`, `dotenv`, `openai`; #27 adds no package |
-| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls and 2 startup `console` calls at `b55a463`; the #31 handler has 4 `logger.error` calls in `handlers/messageHandler.js` |
+| Log statements | `git grep -n -E "console\.\|logger\." -- slack-ai-app/src website` | 2 `logger.error` calls and 2 startup `console` calls on `main` at the read date; the #31 handler has 4 `logger.error` calls in `handlers/messageHandler.js` |
 | Placeholder copy in the website | `git grep -n -i -E "event name\|date tbd\|goes here\|describe the event" -- website` | 7 matches, listed below |
 | Deployment or CI definition | `git ls-files` | No `.github/` directory and no deploy config tracked |
-| Tests | `slack-ai-app/package.json` | No `test` script at `b55a463`; #27 adds `"test": "node --test"` and `slack-ai-app/test/`. The suite passes on Node 24: 23 tests at `a112056`, 31 with #31 at `2a44f18` |
+| Tests | `slack-ai-app/package.json` | No `test` script on `main` at the read date; #27 adds `"test": "node --test"` and `slack-ai-app/test/`. The suite passes on Node 24: 23 tests on the #27 branch and 31 with #31, both read on 2026-12-15 |
 
 The analytics search pattern was:
 
@@ -215,10 +217,34 @@ The activation and retention queries are not in this pull request. They live in
 under [Uncovered KPI families](#uncovered-kpi-families).
 
 Six of the `events` columns exist only in #31: `request_id`, `channel_type`,
-`model`, `slack_ok`, `error_class`, and `latency_ms`. Every statement counts
-attempts by `request_id`, so the query set needs #31 as well as #27. It will not
-run correctly against a store fed by the seven-PR landing order, which ends at
-#28.
+`model`, `slack_ok`, `error_class`, and `latency_ms`. The query set therefore
+keys every attempt with
+
+`COALESCE(request_id, distinct_id || '|' || ts)`
+
+`request_id` when the store carries it, and a fallback of `distinct_id` plus the
+event's own `ts` when it does not. That fallback is weaker than the exact key:
+two redeliveries of one attempt at the same timestamp collapse into one row, so
+a count under-reports, and one attempt whose events carry different timestamps
+splits into one row per event, so a count over-reports. The statements run on a
+store fed by the seven-PR landing order, which ends at #28, and their counts
+here are bounds in one of those directions.
+
+Running is not the same as being computable. The preflight at the top of
+`kpi-queries.sql` prints one row per metric and names the field that decides it,
+so a reader sees which KPIs are trustworthy before reading a number. On a store
+fed by that order only M1 is computable: its count comes from the attempt key
+alone, and its `channel_type` and `thread_reply` splits read `unknown`. M2 to M7
+read `not computable`, because `slack_ok`, `latency_ms`, `error_class`, `model`,
+and `channel_type` are absent, and a metric that cannot be computed must not
+print a number a report can quote. Without that guard M2 would print 0.0% rather
+than nothing.
+
+`kpi-queries-check.sql` proves the statements against a fixture that carries
+every #31 field. `kpi-queries-check-no31.sql` proves them against a store
+without those fields: M1 counts three attempts through the fallback key where the
+`request_id` key counted one, the preflight marks M2 to M7 as not computable, and
+the same store flips them to computable once the fields are present.
 
 ## Questions that cannot be answered today
 
@@ -306,6 +332,6 @@ This PR adds documentation only. It changes no file under `slack-ai-app/src` or
 #31 corrects the shared fields; this PR must merge after #27. Nothing is tracked on
 `main` until #27 and #28 merge.
 
-The inventory base is `main` at `b55a463`. If a later pull request changes the
-event set or the allow-list, re-check both tables against `ALLOWED_PROPERTY_KEYS`
-before you use them.
+The inventory base is `main`, read on 2026-11-28. If a later pull request changes
+the event set or the allow-list, re-check both tables against
+`ALLOWED_PROPERTY_KEYS` before you use them.

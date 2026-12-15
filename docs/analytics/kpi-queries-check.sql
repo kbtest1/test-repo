@@ -3,6 +3,10 @@
 -- Run: sqlite3 /tmp/kpi.db < docs/analytics/kpi-queries-check.sql
 -- python3 -c "import sqlite3,functools as F;c=sqlite3.connect(':memory:');L=F.reduce(lambda a,l:(a[:-1]+[a[-1]+l,'']) if sqlite3.complete_statement(a[-1]+l) else a[:-1]+[a[-1]+l],open('docs/analytics/kpi-queries-check.sql'),['']);[print('\n'.join('|'.join(map(str,r)) for r in q.fetchall())) if (q:=c.execute(s)).description else None for s in L if s.strip()]"  # no sqlite3 CLI needed: Python 3.8+ stdlib, checked on 3.12
 --
+-- `distinct_id` is populated after each insert with `team_id:user_key`, which is
+-- the value #27's client sends. Every row keeps a `request_id`, so the fallback
+-- attempt key never decides a group here and no assertion value changes.
+--
 -- The file spans 2026-11-26 to 2026-11-30, including zero-traffic days, and
 -- runs the seven reference queries from kpi-queries.sql over that fixture,
 -- unchanged. Every row must print PASS. The base synthetic day is 2026-11-26:
@@ -32,6 +36,7 @@ DROP TABLE IF EXISTS events;
 
 CREATE TABLE events (
     event_name TEXT,
+    distinct_id TEXT,
     request_id TEXT,
     team_id TEXT,
     user_key TEXT,
@@ -76,6 +81,7 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
 ('handler_failed', '10000000-0000-4000-8000-000000000005', 'T01', 'k2', 'message', NULL, 'model_completion_finished', 'timeout', 30000, 30000, 'false', 'false', 'dm', NULL, NULL, NULL, NULL, '2026-11-26T09:20:02Z'),
 ('message_received', '10000000-0000-4000-8000-000000000006', 'T01', 'k3', 'message', NULL, NULL, NULL, NULL, NULL, NULL, 'true', 'group', NULL, 'medium', NULL, NULL, '2026-11-26T09:25:00Z'),
 ('handler_failed', '10000000-0000-4000-8000-000000000006', 'T01', 'k3', 'message', NULL, 'thread_context_loaded', 'network_error', 900, 900, 'false', 'true', 'group', NULL, NULL, NULL, NULL, '2026-11-26T09:25:01Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 -- Negative control: raw rows, handled rows, and distinct attempts differ, so a
 -- query that forgets to deduplicate on request_id cannot match M1 below.
@@ -103,7 +109,9 @@ FROM (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -111,22 +119,22 @@ FROM (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     handled AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.channel_type) AS channel_type,
             MAX(e.thread_reply) AS thread_reply
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     )
     SELECT h.day, 'total' AS split, 'all' AS cohort_value, COUNT(*) AS messages_handled
     FROM handled h
@@ -154,7 +162,9 @@ FROM (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -162,14 +172,14 @@ FROM (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     attempts AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.team_id) AS team_id,
             MAX(e.channel_type) AS channel_type,
@@ -183,10 +193,10 @@ FROM (
                     ELSE 0
                 END) AS is_success
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     cohorts AS (
         SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -256,7 +266,9 @@ CREATE TEMP TABLE m3_rows AS
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -264,14 +276,14 @@ CREATE TEMP TABLE m3_rows AS
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     calls AS (
         SELECT
-            c.request_id,
+            c.attempt,
             COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
             MAX(c.source) AS source,
             MAX(c.model) AS model,
@@ -279,17 +291,17 @@ CREATE TEMP TABLE m3_rows AS
             MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
         FROM eligible c
         LEFT JOIN eligible ctx
-               ON ctx.request_id = c.request_id
+               ON ctx.attempt = c.attempt
               AND ctx.event_name = 'thread_context_loaded'
-        LEFT JOIN started s ON s.request_id = c.request_id
+        LEFT JOIN started s ON s.attempt = c.attempt
         WHERE c.event_name = 'model_completion_finished'
           AND c.outcome = 'ok'
           AND c.source IN ('message', 'slash_command')
-        GROUP BY c.request_id
+        GROUP BY c.attempt
     ),
     bucketed AS (
         SELECT
-            c.request_id,
+            c.attempt,
             c.day,
             c.source,
             COALESCE(c.model, 'unknown') AS model,
@@ -401,7 +413,9 @@ FROM (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -409,37 +423,37 @@ FROM (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     message_attempts AS (
-        SELECT e.request_id, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
+        SELECT e.attempt, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     slash_attempts AS (
-        SELECT e.request_id, MIN(e.day) AS day
+        SELECT e.attempt, MIN(e.day) AS day
         FROM eligible e
         WHERE e.event_name = 'ask_ai_command_invoked'
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     failures AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.source) AS source,
             MAX(e.error_class) AS error_class,
             MAX(e.failed_step) AS failed_step,
             MAX(e.channel_type) AS channel_type
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.event_name = 'handler_failed'
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     denominators AS (
         SELECT a.day, 'message' AS source, COUNT(*) AS attempts
@@ -498,7 +512,9 @@ FROM (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -506,14 +522,14 @@ FROM (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     calls AS (
         SELECT
-            c.request_id,
+            c.attempt,
             COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
             MAX(c.source) AS source,
             MAX(c.model) AS model,
@@ -521,11 +537,11 @@ FROM (
             MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
         FROM eligible c
         LEFT JOIN eligible ctx
-               ON ctx.request_id = c.request_id
+               ON ctx.attempt = c.attempt
               AND ctx.event_name = 'thread_context_loaded'
-        LEFT JOIN started s ON s.request_id = c.request_id
+        LEFT JOIN started s ON s.attempt = c.attempt
         WHERE c.event_name = 'model_completion_finished'
-        GROUP BY c.request_id
+        GROUP BY c.attempt
     ),
     bucketed AS (
         SELECT
@@ -601,6 +617,7 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
     ('model_completion_finished', '10000000-0000-4000-8000-0000000000ff', 'TTEST', 'test-user', 'message', 'ok',
      NULL, NULL, 120, 120, 'true', 'false', 'channel', 'gpt-4o-mini', NULL, 'short', NULL,
      '2026-11-26T09:30:00Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 SELECT 'exclusions' AS metric, COALESCE(MAX(q.messages_handled), -1) AS value,
        CASE WHEN COALESCE(MAX(q.messages_handled), -1) = 6 THEN 'PASS' ELSE 'FAIL' END AS result
@@ -609,7 +626,9 @@ FROM (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -617,22 +636,22 @@ FROM (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     handled AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.channel_type) AS channel_type,
             MAX(e.thread_reply) AS thread_reply
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     )
     SELECT h.day, 'total' AS split, 'all' AS cohort_value, COUNT(*) AS messages_handled
     FROM handled h
@@ -672,6 +691,7 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
 ('ask_ai_command_invoked', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', NULL, NULL, NULL, NULL, NULL, NULL, 'false', 'channel', NULL, NULL, NULL, NULL, '2026-11-29T23:59:50Z'),
 ('model_completion_finished', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', 'ok', NULL, NULL, 140, 140, NULL, 'false', 'channel', 'gpt-4o-mini', NULL, 'short', NULL, '2026-11-29T23:59:52Z'),
 ('handler_failed', '10000000-0000-4000-8000-000000000009', 'T01', 'k3', 'slash_command', NULL, 'reply_posted', 'slack_error', 15000, 15000, 'false', 'false', 'channel', NULL, NULL, NULL, NULL, '2026-11-30T00:00:05Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 -- M1: both attempts count on 2026-11-29, and 2026-11-30 has no row.
 WITH q AS (
@@ -679,7 +699,9 @@ WITH q AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -687,22 +709,22 @@ WITH q AS (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     handled AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.channel_type) AS channel_type,
             MAX(e.thread_reply) AS thread_reply
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     )
     SELECT h.day, 'total' AS split, 'all' AS cohort_value, COUNT(*) AS messages_handled
     FROM handled h
@@ -738,7 +760,9 @@ WITH q AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -746,14 +770,14 @@ WITH q AS (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     attempts AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.team_id) AS team_id,
             MAX(e.channel_type) AS channel_type,
@@ -767,10 +791,10 @@ WITH q AS (
                     ELSE 0
                 END) AS is_success
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     cohorts AS (
         SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -854,7 +878,9 @@ CREATE TEMP TABLE m3_crossing_rows AS
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -862,14 +888,14 @@ CREATE TEMP TABLE m3_crossing_rows AS
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     calls AS (
         SELECT
-            c.request_id,
+            c.attempt,
             COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
             MAX(c.source) AS source,
             MAX(c.model) AS model,
@@ -877,17 +903,17 @@ CREATE TEMP TABLE m3_crossing_rows AS
             MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
         FROM eligible c
         LEFT JOIN eligible ctx
-               ON ctx.request_id = c.request_id
+               ON ctx.attempt = c.attempt
               AND ctx.event_name = 'thread_context_loaded'
-        LEFT JOIN started s ON s.request_id = c.request_id
+        LEFT JOIN started s ON s.attempt = c.attempt
         WHERE c.event_name = 'model_completion_finished'
           AND c.outcome = 'ok'
           AND c.source IN ('message', 'slash_command')
-        GROUP BY c.request_id
+        GROUP BY c.attempt
     ),
     bucketed AS (
         SELECT
-            c.request_id,
+            c.attempt,
             c.day,
             c.source,
             COALESCE(c.model, 'unknown') AS model,
@@ -1001,7 +1027,9 @@ WITH q AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -1009,37 +1037,37 @@ WITH q AS (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     message_attempts AS (
-        SELECT e.request_id, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
+        SELECT e.attempt, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.source = 'message'
           AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     slash_attempts AS (
-        SELECT e.request_id, MIN(e.day) AS day
+        SELECT e.attempt, MIN(e.day) AS day
         FROM eligible e
         WHERE e.event_name = 'ask_ai_command_invoked'
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     failures AS (
         SELECT
-            e.request_id,
+            e.attempt,
             COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
             MAX(e.source) AS source,
             MAX(e.error_class) AS error_class,
             MAX(e.failed_step) AS failed_step,
             MAX(e.channel_type) AS channel_type
         FROM eligible e
-        LEFT JOIN started s ON s.request_id = e.request_id
+        LEFT JOIN started s ON s.attempt = e.attempt
         WHERE e.event_name = 'handler_failed'
-        GROUP BY e.request_id
+        GROUP BY e.attempt
     ),
     denominators AS (
         SELECT a.day, 'message' AS source, COUNT(*) AS attempts
@@ -1118,7 +1146,9 @@ WITH q AS (
         SELECT 'TTEST' AS team_id, 'test-user' AS user_key
     ),
     eligible AS (
-        SELECT substr(e.ts, 1, 10) AS day, e.*
+        SELECT substr(e.ts, 1, 10) AS day,
+               COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+               e.*
         FROM events e
         WHERE NOT EXISTS (
             SELECT 1 FROM test_traffic t
@@ -1126,14 +1156,14 @@ WITH q AS (
         )
     ),
     started AS (
-        SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+        SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
         FROM eligible
         WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-        GROUP BY request_id
+        GROUP BY attempt
     ),
     calls AS (
         SELECT
-            c.request_id,
+            c.attempt,
             COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
             MAX(c.source) AS source,
             MAX(c.model) AS model,
@@ -1141,11 +1171,11 @@ WITH q AS (
             MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
         FROM eligible c
         LEFT JOIN eligible ctx
-               ON ctx.request_id = c.request_id
+               ON ctx.attempt = c.attempt
               AND ctx.event_name = 'thread_context_loaded'
-        LEFT JOIN started s ON s.request_id = c.request_id
+        LEFT JOIN started s ON s.attempt = c.attempt
         WHERE c.event_name = 'model_completion_finished'
-        GROUP BY c.request_id
+        GROUP BY c.attempt
     ),
     bucketed AS (
         SELECT
@@ -1256,7 +1286,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1264,14 +1296,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -1282,10 +1314,10 @@ attempts AS (
                 ELSE 0
             END) AS is_context_failure
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -1387,7 +1419,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1395,14 +1429,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -1412,10 +1446,10 @@ attempts AS (
                 ELSE 0
             END) AS is_context_failure
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -1498,6 +1532,7 @@ FROM checks;
 INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, failed_step, error_class, latency_ms, duration_ms, slack_ok, thread_reply, channel_type, model, message_length_bucket, response_length_bucket, context_message_count, ts) VALUES
 ('message_received', '10000000-0000-4000-8000-000000000010', 'T01', 'k1', 'message', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'short', NULL, NULL, '2026-11-27T08:00:00Z'),
 ('handler_failed', '10000000-0000-4000-8000-000000000010', 'T01', 'k1', 'message', NULL, 'thread_context_loaded', 'network_error', 900, 900, 'false', NULL, NULL, NULL, NULL, NULL, NULL, '2026-11-27T08:00:01Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 DROP TABLE IF EXISTS m6_untyped_rows;
 CREATE TEMP TABLE m6_untyped_rows AS
@@ -1522,7 +1557,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1530,14 +1567,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -1548,10 +1585,10 @@ attempts AS (
                 ELSE 0
             END) AS is_context_failure
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -1644,6 +1681,7 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
 ('handler_failed', '10000000-0000-4000-8000-000000000022', 'T01', 'k1', 'slash_command', NULL, 'model_completion_finished', 'timeout', 30000, 30000, 'false', NULL, 'channel', NULL, NULL, NULL, NULL, '2026-11-27T10:10:02Z'),
 ('ask_ai_command_invoked', '10000000-0000-4000-8000-000000000023', 'T01', 'k2', 'slash_command', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'channel', NULL, 'short', NULL, NULL, '2026-11-28T11:00:00Z'),
 ('reply_posted', '10000000-0000-4000-8000-000000000023', 'T01', 'k2', 'slash_command', 'ok', NULL, NULL, 180, NULL, 'true', NULL, 'channel', NULL, NULL, NULL, NULL, '2026-11-28T11:00:03Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 DROP TABLE IF EXISTS m7_rows;
 CREATE TEMP TABLE m7_rows AS
@@ -1671,7 +1709,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1679,14 +1719,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 commands AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(CASE WHEN e.event_name = 'ask_ai_command_invoked' THEN 1 ELSE 0 END) AS is_invocation,
         MAX(CASE WHEN e.event_name = 'reply_posted' AND e.outcome = 'ok' THEN 1 ELSE 0 END) AS is_success,
@@ -1694,10 +1734,10 @@ commands AS (
         MAX(e.team_id) AS team_id,
         MAX(e.user_key) AS user_key
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'slash_command'
       AND e.event_name IN ('ask_ai_command_invoked', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 daily AS (
     SELECT
@@ -1801,6 +1841,7 @@ INSERT INTO events (event_name, request_id, team_id, user_key, source, outcome, 
 ('ask_ai_command_invoked', NULL, 'T01', 'k1', 'slash_command', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'channel', NULL, 'short', NULL, NULL, '2026-11-29T12:00:00Z'),
 ('ask_ai_command_invoked', NULL, 'T01', 'k2', 'slash_command', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'channel', NULL, 'short', NULL, NULL, '2026-11-29T12:30:00Z'),
 ('reply_posted', NULL, 'T01', 'k1', 'slash_command', 'ok', NULL, NULL, 150, NULL, 'true', NULL, 'channel', NULL, NULL, NULL, NULL, '2026-11-29T12:00:03Z');
+UPDATE events SET distinct_id = team_id || ':' || user_key;
 
 DROP TABLE IF EXISTS m7_unkeyed_rows;
 CREATE TEMP TABLE m7_unkeyed_rows AS
@@ -1828,7 +1869,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1836,14 +1879,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 commands AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(CASE WHEN e.event_name = 'ask_ai_command_invoked' THEN 1 ELSE 0 END) AS is_invocation,
         MAX(CASE WHEN e.event_name = 'reply_posted' AND e.outcome = 'ok' THEN 1 ELSE 0 END) AS is_success,
@@ -1851,10 +1894,10 @@ commands AS (
         MAX(e.team_id) AS team_id,
         MAX(e.user_key) AS user_key
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'slash_command'
       AND e.event_name IN ('ask_ai_command_invoked', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 daily AS (
     SELECT
@@ -1959,7 +2002,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -1967,14 +2012,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -1985,10 +2030,10 @@ attempts AS (
                 ELSE 0
             END) AS is_context_failure
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -2073,7 +2118,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -2081,14 +2128,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 commands AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(CASE WHEN e.event_name = 'ask_ai_command_invoked' THEN 1 ELSE 0 END) AS is_invocation,
         MAX(CASE WHEN e.event_name = 'reply_posted' AND e.outcome = 'ok' THEN 1 ELSE 0 END) AS is_success,
@@ -2096,10 +2143,10 @@ commands AS (
         MAX(e.team_id) AS team_id,
         MAX(e.user_key) AS user_key
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'slash_command'
       AND e.event_name IN ('ask_ai_command_invoked', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 daily AS (
     SELECT

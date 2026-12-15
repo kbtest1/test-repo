@@ -8,10 +8,9 @@ tracked on `main` yet: #27 and this documentation PR (#28) are both unmerged, so
 no event leaves the process today. The website emits no event either. Every
 metric below is **proposed** until the merged code is deployed and a destination
 is configured; without `ANALYTICS_API_KEY` the analytics client is inert. Event
-names and properties are taken from the commit that adds the bounded fields
-(`2a44f18`, atop #27). The code references
-below name symbols instead of line numbers, so they stay correct through every
-stacked merge.
+names and properties are taken from #31, on branch `vorflux/kpi-schema-gap`,
+read on 2026-12-15. The code references below name symbols instead of line
+numbers, so they stay correct through every stacked merge.
 
 ## Conventions
 

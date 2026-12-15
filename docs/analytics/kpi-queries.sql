@@ -4,22 +4,42 @@
 -- store. Every query runs unchanged on SQLite (>= 3.25) and on Postgres, and
 -- reads one table with these columns:
 --
---   event_name, request_id, team_id, user_key, source, outcome, failed_step,
---   error_class, latency_ms, duration_ms, slack_ok, thread_reply, channel_type,
---   model, message_length_bucket, response_length_bucket, context_message_count,
---   ts
+--   event_name, distinct_id, request_id, team_id, user_key, source, outcome,
+--   failed_step, error_class, latency_ms, duration_ms, slack_ok, thread_reply,
+--   channel_type, model, message_length_bucket, response_length_bucket,
+--   context_message_count, ts
+--
+-- `distinct_id` arrives with #27, which is inside the landing order, so every
+-- store fed by that order carries it. The remaining columns do not share one
+-- release: run the preflight below before you trust a number.
 --
 -- `ts` is ISO-8601 UTC text, so `substr(ts, 1, 10)` is the UTC calendar day and
 -- string order is time order.
+--
+-- Attempt key. An attempt is one message or one /ask-ai command and every event
+-- it emits. `request_id` is that key, and it is exact: #31 emits it, one v4 UUID
+-- per attempt, shared by all of the attempt's events. #31 sits outside the
+-- landing order, so a store fed by the seven-PR order has no `request_id` at
+-- all. Every statement therefore keys an attempt with
+--
+--   COALESCE(e.request_id, e.distinct_id || '|' || e.ts)
+--
+-- `request_id` when the store carries it, and a weaker fallback key otherwise:
+-- the sender's `distinct_id` plus the event's own `ts`. The fallback is not the
+-- attempt, and its error runs in two directions. Two events from one sender that
+-- land on the same timestamp collapse into one row, so a count under-reports. One
+-- attempt whose events carry different timestamps splits into one row per event,
+-- so a count over-reports. Read any number taken through the fallback key as a
+-- bound in the direction named here, never as an exact count.
+-- A row with neither key is unattributable and groups with every other such row.
 --
 -- Day attribution: every query dates an attempt by its start event, not by the
 -- last event it emitted, so an attempt that starts before UTC midnight and
 -- finishes after it counts on its start day. The start event is
 -- `message_received` for a message and `ask_ai_command_invoked` for a /ask-ai
--- command. Each query builds a `started` CTE with one start day per
--- `request_id` and joins it to the attempt rows. An attempt with neither event
--- (a store that predates them) falls back to the earliest day among its own
--- counted events.
+-- command. Each query builds a `started` CTE with one start day per attempt key
+-- and joins it to the attempt rows. An attempt with neither event (a store that
+-- predates them) falls back to the earliest day among its own counted events.
 --
 -- Every query drops test traffic with the same guard. The app drops ids in
 -- ANALYTICS_TEST_CHANNEL_IDS and ANALYTICS_TEST_USER_IDS before it sends, so the
@@ -29,11 +49,92 @@
 -- Dialect notes are inline, one line per query. ClickHouse needs a different
 -- statement, not a different spelling; the note names the replacement.
 --
--- Verify the queries with kpi-queries-check.sql.
+-- Verify the queries with kpi-queries-check.sql, which runs a store that carries
+-- every #31 field, and kpi-queries-check-no31.sql, which runs a store that does
+-- not.
+
+-- Preflight — which KPIs this store can compute.
+--
+-- Run this before any statement below. PostHog keeps one wide `events` table, so
+-- a property the sender never set is a NULL column: it is never an error. That
+-- is the trap this section closes. Without `slack_ok`, M2 does not fail, it
+-- prints 0%, and a false number can reach a report where a missing one cannot.
+--
+-- One row per metric names the field that decides the metric, whether the store
+-- holds that field, and whether the metric is `computable` or `not computable`.
+-- The verdict follows the field: a metric is `not computable` when a #31 field
+-- its definition relies on is absent, because the statement then prints a wrong
+-- or a missing number, or a cohort where the definition names a real split.
+-- M1 is the exception, and the reason the fallback key is worth having: its
+-- count comes from the attempt key alone, so the fallback keeps it exact and
+-- only its `channel_type` and `thread_reply` splits read `unknown`.
+--
+-- The probe ignores the test-traffic guard on purpose. It asks whether the
+-- sender sets a field at all, and one row from any channel answers that.
+--
+-- Dialect: Postgres and ClickHouse run this unchanged. A store whose `events`
+-- table omits these columns entirely, rather than holding them NULL, needs one
+-- edit: read the column list instead of the rows.
+WITH probe AS (
+    SELECT
+        MAX(CASE WHEN request_id IS NOT NULL THEN 1 ELSE 0 END) AS has_request_id,
+        MAX(CASE WHEN slack_ok IS NOT NULL THEN 1 ELSE 0 END) AS has_slack_ok,
+        MAX(CASE WHEN error_class IS NOT NULL THEN 1 ELSE 0 END) AS has_error_class,
+        MAX(CASE WHEN latency_ms IS NOT NULL THEN 1 ELSE 0 END) AS has_latency_ms,
+        MAX(CASE WHEN channel_type IS NOT NULL THEN 1 ELSE 0 END) AS has_channel_type,
+        MAX(CASE WHEN model IS NOT NULL THEN 1 ELSE 0 END) AS has_model
+    FROM events
+)
+SELECT p.metric, p.required_field, p.field_state, p.verdict, p.why
+FROM (
+    SELECT 'M1' AS metric,
+           'request_id' AS required_field,
+           CASE WHEN has_request_id = 1 THEN 'present' ELSE 'absent (fallback key)' END AS field_state,
+           'computable' AS verdict,
+           'the attempt key keeps the count exact; channel_type and thread_reply splits read unknown' AS why
+    FROM probe
+    UNION ALL
+    SELECT 'M2', 'slack_ok',
+           CASE WHEN has_slack_ok = 1 THEN 'present' ELSE 'absent' END,
+           CASE WHEN has_slack_ok = 1 THEN 'computable' ELSE 'not computable' END,
+           'without it every attempt reads as a non-success, so the rate prints 0.0%; also reads channel_type and model'
+    FROM probe
+    UNION ALL
+    SELECT 'M3', 'latency_ms',
+           CASE WHEN has_latency_ms = 1 THEN 'present' ELSE 'absent' END,
+           CASE WHEN has_latency_ms = 1 THEN 'computable' ELSE 'not computable' END,
+           'without it p50 and p95 are NULL for every call; also reads model'
+    FROM probe
+    UNION ALL
+    SELECT 'M4', 'error_class',
+           CASE WHEN has_error_class = 1 THEN 'present' ELSE 'absent' END,
+           CASE WHEN has_error_class = 1 THEN 'computable' ELSE 'not computable' END,
+           'without it the error-class cohort reads unknown for every failure; also reads channel_type'
+    FROM probe
+    UNION ALL
+    SELECT 'M5', 'model',
+           CASE WHEN has_model = 1 THEN 'present' ELSE 'absent' END,
+           CASE WHEN has_model = 1 THEN 'computable' ELSE 'not computable' END,
+           'without it the model split reads unknown for every completion'
+    FROM probe
+    UNION ALL
+    SELECT 'M6', 'channel_type',
+           CASE WHEN has_channel_type = 1 THEN 'present' ELSE 'absent' END,
+           CASE WHEN has_channel_type = 1 THEN 'computable' ELSE 'not computable' END,
+           'without it both cohort splits read unknown; also reads thread_reply'
+    FROM probe
+    UNION ALL
+    SELECT 'M7', 'request_id',
+           CASE WHEN has_request_id = 1 THEN 'present' ELSE 'absent (fallback key)' END,
+           CASE WHEN has_request_id = 1 THEN 'computable' ELSE 'not computable' END,
+           'without the shared key the success rate is NULL, never 0; calls and users still print'
+    FROM probe
+) p
+ORDER BY p.metric;
 
 -- M1 — Messages handled per day.
 --
--- Counting unit: distinct request_id with source = message. Window: daily.
+-- Counting unit: distinct attempt with source = message. Window: daily.
 -- Splits: total, channel_type, thread_reply.
 -- Day: the day of the attempt's message_received event, so an attempt that
 -- crosses UTC midnight stays on its start day.
@@ -43,7 +144,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -51,22 +154,22 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 handled AS (
     SELECT
-        e.request_id,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY e.request_id
+    GROUP BY e.attempt
 )
 SELECT h.day, 'total' AS split, 'all' AS cohort_value, COUNT(*) AS messages_handled
 FROM handled h
@@ -99,7 +202,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -107,14 +212,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        e.request_id,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.team_id) AS team_id,
         MAX(e.channel_type) AS channel_type,
@@ -128,10 +233,10 @@ attempts AS (
                 ELSE 0
             END) AS is_success
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY e.request_id
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -212,7 +317,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -220,14 +327,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 calls AS (
     SELECT
-        c.request_id,
+        c.attempt,
         COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
         MAX(c.source) AS source,
         MAX(c.model) AS model,
@@ -235,17 +342,17 @@ calls AS (
         MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
     FROM eligible c
     LEFT JOIN eligible ctx
-           ON ctx.request_id = c.request_id
+           ON ctx.attempt = c.attempt
           AND ctx.event_name = 'thread_context_loaded'
-    LEFT JOIN started s ON s.request_id = c.request_id
+    LEFT JOIN started s ON s.attempt = c.attempt
     WHERE c.event_name = 'model_completion_finished'
       AND c.outcome = 'ok'
       AND c.source IN ('message', 'slash_command')
-    GROUP BY c.request_id
+    GROUP BY c.attempt
 ),
 bucketed AS (
     SELECT
-        c.request_id,
+        c.attempt,
         c.day,
         c.source,
         COALESCE(c.model, 'unknown') AS model,
@@ -345,7 +452,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -353,37 +462,37 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 message_attempts AS (
-    SELECT e.request_id, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
+    SELECT e.attempt, COALESCE(MIN(s.start_day), MIN(e.day)) AS day
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY e.request_id
+    GROUP BY e.attempt
 ),
 slash_attempts AS (
-    SELECT e.request_id, MIN(e.day) AS day
+    SELECT e.attempt, MIN(e.day) AS day
     FROM eligible e
     WHERE e.event_name = 'ask_ai_command_invoked'
-    GROUP BY e.request_id
+    GROUP BY e.attempt
 ),
 failures AS (
     SELECT
-        e.request_id,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.source) AS source,
         MAX(e.error_class) AS error_class,
         MAX(e.failed_step) AS failed_step,
         MAX(e.channel_type) AS channel_type
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.event_name = 'handler_failed'
-    GROUP BY e.request_id
+    GROUP BY e.attempt
 ),
 denominators AS (
     SELECT a.day, 'message' AS source, COUNT(*) AS attempts
@@ -446,7 +555,9 @@ WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -454,14 +565,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 calls AS (
     SELECT
-        c.request_id,
+        c.attempt,
         COALESCE(MIN(s.start_day), MIN(c.day)) AS day,
         MAX(c.source) AS source,
         MAX(c.model) AS model,
@@ -469,11 +580,11 @@ calls AS (
         MAX(CAST(ctx.context_message_count AS INTEGER)) AS context_message_count
     FROM eligible c
     LEFT JOIN eligible ctx
-           ON ctx.request_id = c.request_id
+           ON ctx.attempt = c.attempt
           AND ctx.event_name = 'thread_context_loaded'
-    LEFT JOIN started s ON s.request_id = c.request_id
+    LEFT JOIN started s ON s.attempt = c.attempt
     WHERE c.event_name = 'model_completion_finished'
-    GROUP BY c.request_id
+    GROUP BY c.attempt
 ),
 bucketed AS (
     SELECT
@@ -556,15 +667,18 @@ ORDER BY 1, 2, 3;
 -- #31, so a store that predates it leaves them NULL; the attempt stays in the
 -- denominator and its cohort reads NULL rather than being dropped.
 -- Day: the day of the attempt's message_received event, so a failure after UTC
--- midnight stays on its start day. A row with no request_id, as in a store that
--- predates #31, is its own attempt, so the dedupe falls back to its `ts`.
+-- midnight stays on its start day. In a store that predates #31 the attempt key
+-- is the fallback key, so one attempt's events stay separate rows and `calls`
+-- counts events rather than attempts.
 -- Dialect: Postgres may use ts::date and RANGE BETWEEN INTERVAL '6 days'
 -- PRECEDING; ClickHouse uses toDate(ts) and WITH TOTALS.
 WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -572,14 +686,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 attempts AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(e.channel_type) AS channel_type,
         MAX(e.thread_reply) AS thread_reply,
@@ -590,10 +704,10 @@ attempts AS (
                 ELSE 0
             END) AS is_context_failure
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'message'
       AND e.event_name IN ('model_completion_finished', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 cohorts AS (
     SELECT a.day, 'total' AS split, 'all' AS cohort_value,
@@ -670,15 +784,18 @@ ORDER BY 1, 2 DESC, 3, 4;
 -- Join key: request_id arrives with #31. A store that predates it has no key to
 -- pair an invocation with its reply, so success_rate_pct is NULL on any row that
 -- holds an invocation without a key, never 0, and the query never pairs rows
--- that share no key. A row with no request_id is its own attempt, so `calls` and
--- `users` still report that traffic.
+-- that share no key. Under the fallback key an invocation and its reply also
+-- carry different keys, because their timestamps differ, so the same rule holds:
+-- `calls` and `users` still report that traffic and the rate stays NULL.
 -- Dialect: Postgres may use ts::date and RANGE BETWEEN INTERVAL '6 days'
 -- PRECEDING; ClickHouse uses toDate(ts) with a 7-day range.
 WITH test_traffic AS (
     SELECT 'TTEST' AS team_id, 'test-user' AS user_key
 ),
 eligible AS (
-    SELECT substr(e.ts, 1, 10) AS day, e.*
+    SELECT substr(e.ts, 1, 10) AS day,
+           COALESCE(e.request_id, e.distinct_id || '|' || e.ts) AS attempt,
+           e.*
     FROM events e
     WHERE NOT EXISTS (
         SELECT 1 FROM test_traffic t
@@ -686,14 +803,14 @@ eligible AS (
     )
 ),
 started AS (
-    SELECT request_id, MIN(substr(ts, 1, 10)) AS start_day
+    SELECT attempt, MIN(substr(ts, 1, 10)) AS start_day
     FROM eligible
     WHERE event_name IN ('message_received', 'ask_ai_command_invoked')
-    GROUP BY request_id
+    GROUP BY attempt
 ),
 commands AS (
     SELECT
-        COALESCE(e.request_id, e.ts) AS attempt,
+        e.attempt,
         COALESCE(MIN(s.start_day), MIN(e.day)) AS day,
         MAX(CASE WHEN e.event_name = 'ask_ai_command_invoked' THEN 1 ELSE 0 END) AS is_invocation,
         MAX(CASE WHEN e.event_name = 'reply_posted' AND e.outcome = 'ok' THEN 1 ELSE 0 END) AS is_success,
@@ -701,10 +818,10 @@ commands AS (
         MAX(e.team_id) AS team_id,
         MAX(e.user_key) AS user_key
     FROM eligible e
-    LEFT JOIN started s ON s.request_id = e.request_id
+    LEFT JOIN started s ON s.attempt = e.attempt
     WHERE e.source = 'slash_command'
       AND e.event_name IN ('ask_ai_command_invoked', 'reply_posted', 'handler_failed')
-    GROUP BY COALESCE(e.request_id, e.ts)
+    GROUP BY e.attempt
 ),
 daily AS (
     SELECT
