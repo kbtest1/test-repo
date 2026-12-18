@@ -14,10 +14,17 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --chown=node:node src ./src
 
+# npm run verify:analytics runs node scripts/verify-analytics.mjs, so the script
+# has to be in the image.
+COPY --chown=node:node scripts ./scripts
+
 # The base image already provides the non-root user "node" with uid 1000 / gid 1000.
 USER node
 
-# The health endpoint listens on PORT and is disabled when PORT is unset.
-EXPOSE 3000
+# Liveness only. The health endpoint listens on loopback and is off unless PORT
+# is set; Bolt retries a Slack outage forever, so its 503 is not a readiness
+# failure. When PORT is unset the check exits 0 without touching the network.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
+  CMD node -e "if (!process.env.PORT) process.exit(0); fetch('http://127.0.0.1:' + process.env.PORT + '/health', { signal: AbortSignal.timeout(2000) }).then(() => process.exit(0)).catch(() => process.exit(1))"
 
 CMD ["node", "src/index.js"]
