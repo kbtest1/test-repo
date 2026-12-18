@@ -112,7 +112,13 @@ The app uses Socket Mode, so the container needs outbound network access to Slac
 The health endpoint is disabled by default. Set `PORT` to enable it:
 
 ```bash
-docker run --rm -e PORT=3000 ... -p 3000:3000 slack-ai-app
+docker run --rm -e PORT=3000 ... slack-ai-app
+```
+
+The endpoint listens on loopback inside the container, so do not publish a port; a published port cannot reach it. Probe it from inside the container, or from the host through `docker exec`:
+
+```bash
+docker exec <container> node -e "fetch('http://127.0.0.1:3000/health').then(async (response) => console.log(response.status, await response.text()))"
 ```
 
 - `GET /health` returns `503 {"status":"connecting"}` until Bolt has connected, then `200 {"status":"ready"}`.
