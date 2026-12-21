@@ -1,33 +1,50 @@
-import { App, LogLevel } from '@slack/bolt';
-import { config } from 'dotenv';
-import { registerMessageHandler } from './handlers/messageHandler.js';
+import { formatMissingEnvMessage, getMissingEnvVars } from './config.js';
 
-config();
+let failed = false;
 
-if (!process.env.SLACK_BOT_TOKEN || !process.env.SLACK_SIGNING_SECRET) {
-  throw new Error('Missing Slack credentials. Please set SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.');
+function failDeterministically(error) {
+  // Both the awaited app.start() and Bolt's own socket-mode promise can reject
+  // for the same bad token. Report the first one only.
+  if (failed) return;
+  failed = true;
+
+  const reason = error instanceof Error ? error.message : String(error);
+
+  // One stable line, no stack: one bad token must not print two crash shapes.
+  process.exitCode = 1;
+
+  // Print after Bolt's own socket-mode diagnostic has landed, so the app's
+  // message is always the last line instead of racing it, and exit once the
+  // line is flushed.
+  setTimeout(() => {
+    process.stderr.write(`Failed to start Slack AI Assistant: ${reason}\n`, () => {
+      process.exit(1);
+    });
+  }, 25);
 }
 
-const app = new App({
-  token: process.env.SLACK_BOT_TOKEN,
-  signingSecret: process.env.SLACK_SIGNING_SECRET,
-  socketMode: true,
-  appToken: process.env.SLACK_APP_TOKEN,
-  logLevel: process.env.NODE_ENV === 'production' ? LogLevel.INFO : LogLevel.DEBUG
-});
+// Bolt's Socket Mode client can reject after app.start() has settled. Without
+// this handler Node prints a raw unhandled-rejection stack instead of the line
+// above, so one bad token would produce two different crash shapes.
+process.on('unhandledRejection', failDeterministically);
 
-registerMessageHandler(app);
+async function main() {
+  // Validate the environment before any third-party module is loaded, so a
+  // clean checkout always reports the missing variable names instead of a
+  // dependency stack trace.
+  const missingEnvVars = getMissingEnvVars();
 
-async function start() {
-  const port = Number(process.env.PORT ?? 3000);
+  if (missingEnvVars.length > 0) {
+    // eslint-disable-next-line no-console
+    console.error(formatMissingEnvMessage(missingEnvVars));
+    // Set the code instead of exiting, so the message always flushes.
+    process.exitCode = 1;
+    return;
+  }
 
-  await app.start(port);
-  // eslint-disable-next-line no-console
-  console.log(`⚡️ Slack AI Assistant is running on port ${port}`);
+  const { startApp } = await import('./app.js');
+
+  await startApp();
 }
 
-start().catch((error) => {
-  // eslint-disable-next-line no-console
-  console.error('Failed to start Slack AI Assistant', error);
-  process.exit(1);
-});
+main().catch(failDeterministically);
