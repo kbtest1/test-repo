@@ -162,6 +162,51 @@ The tests run offline: each test injects its own `complete` function and replace
 - Use the OpenAI client wrapper to add tools such as function calling or embeddings.
 - Implement persistence for conversation history or user preferences.
 
+## Production Deployment
+
+The repository ships a production `Dockerfile` for this app. It installs production dependencies with `npm ci --omit=dev`, runs as the non-root user `node` (uid 1000), and starts the app with `node src/index.js`.
+
+### Node version constraint
+
+The `Dockerfile` and `.nvmrc` pin Node **24.22.3** so that builds are reproducible: it is the version the lockfile was generated with. `@slack/bolt` 5.1.0 also runs on Node 22.23.5, and the test suite passes on both versions. Node 20 is outside the supported range, because `package.json` requires Node 22 or newer.
+
+### Required environment variables
+
+The app checks the environment before it loads any third-party module:
+
+- `SLACK_BOT_TOKEN` – bot token (`xoxb-...`)
+- `SLACK_SIGNING_SECRET` – app signing secret
+- `SLACK_APP_TOKEN` – app-level token for Socket Mode (`xapp-...`)
+- `OPENAI_API_KEY` – OpenAI API key
+
+Optional: `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` (see the health endpoint below).
+
+A run with a missing variable prints every missing variable name and exits with code 1.
+
+A run with dummy values for all four variables does not exit immediately. Bolt 5 retries the Socket Mode connection instead of exiting, so stop the container yourself. When Slack answers and rejects the credentials, the run ends with code 1 and `invalid_auth`.
+
+Pass the variables at run time. Do not bake them into the image.
+
+### Build and run the image
+
+```bash
+docker build -t slack-ai-app .
+docker run --rm -e SLACK_BOT_TOKEN -e SLACK_SIGNING_SECRET -e SLACK_APP_TOKEN -e OPENAI_API_KEY slack-ai-app
+```
+
+The app uses Socket Mode, so the container needs outbound network access to Slack and to the OpenAI API. It does not need an inbound public URL.
+
+### Health endpoint
+
+The health endpoint is disabled by default. Set `PORT` to enable it:
+
+```bash
+docker run --rm -e PORT=3000 ... -p 3000:3000 slack-ai-app
+```
+
+- `GET /health` returns `503 {"status":"connecting"}` until Bolt has connected, then `200 {"status":"ready"}`.
+- Any other path returns `404 {"status":"not_found"}`.
+
 ## License
 
 MIT
