@@ -151,7 +151,7 @@ The app exits at startup when a required variable is missing:
 - `SLACK_APP_TOKEN` – app-level token for Socket Mode (`xapp-...`)
 - `OPENAI_API_KEY` – OpenAI API key
 
-Optional: `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` (see the health endpoint below).
+Optional: `MODEL`, `SYSTEM_PROMPT`, `MAX_TOKENS`, and `PORT` with `HOST` (see the health endpoint below).
 
 Pass the variables at run time. Do not bake them into the image.
 
@@ -172,14 +172,24 @@ The health endpoint is disabled by default. Set `PORT` to enable it:
 docker run --rm -e PORT=3000 ... slack-ai-app
 ```
 
-The endpoint listens on loopback inside the container, so do not publish a port; a published port cannot reach it. Probe it from inside the container, or from the host through `docker exec`:
+The endpoint listens on all interfaces (`0.0.0.0`) by default, so a container platform probe reaches it on the container address. Set `HOST` to choose another address. `HOST=127.0.0.1` keeps the endpoint reachable from inside the container only:
 
 ```bash
+docker run --rm -e PORT=3000 -e HOST=127.0.0.1 ... slack-ai-app
+```
+
+Probe it from the host by publishing the port, or from inside the container through `docker exec`:
+
+```bash
+docker run -d -p 3000:3000 -e PORT=3000 ... slack-ai-app
+curl -i http://127.0.0.1:3000/health
+
 docker exec <container> node -e "fetch('http://127.0.0.1:3000/health').then(async (response) => console.log(response.status, await response.text()))"
 ```
 
 - `GET /health` returns `503 {"status":"connecting"}` until Bolt has connected, then `200 {"status":"ready"}`.
 - Any other path returns `404 {"status":"not_found"}`.
+- A failed bind exits the app with status 1.
 
 ## License
 

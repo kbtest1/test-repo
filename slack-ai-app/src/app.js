@@ -4,6 +4,8 @@ import { registerMessageHandler } from './handlers/messageHandler.js';
 
 let boltConnected = false;
 
+const DEFAULT_HEALTH_HOST = '0.0.0.0';
+
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, { 'content-type': 'application/json' });
   response.end(JSON.stringify(payload));
@@ -27,7 +29,7 @@ function createHealthServer() {
   });
 }
 
-function startHealthServer(port) {
+export function startHealthServer(port, host = process.env.HOST || DEFAULT_HEALTH_HOST) {
   const server = createHealthServer();
 
   server.on('error', (error) => {
@@ -36,12 +38,15 @@ function startHealthServer(port) {
     process.exit(1);
   });
 
-  // Loopback only: this worker is outbound-only, so the health endpoint must
-  // stay unreachable from outside the container.
-  server.listen(port, '127.0.0.1', () => {
+  // A container platform probe arrives on the container address, not loopback,
+  // so the default is all interfaces. Set HOST=127.0.0.1 to keep the endpoint
+  // reachable from this container only.
+  server.listen(port, host, () => {
     // eslint-disable-next-line no-console
-    console.log(`Health endpoint listening on port ${port}`);
+    console.log(`Health endpoint listening on ${host}:${port}`);
   });
+
+  return server;
 }
 
 export async function startApp() {

@@ -21,9 +21,10 @@ COPY --chown=node:node scripts ./scripts
 # The base image already provides the non-root user "node" with uid 1000 / gid 1000.
 USER node
 
-# Liveness only. The health endpoint listens on loopback and is off unless PORT
-# is set; Bolt retries a Slack outage forever, so its 503 is not a readiness
-# failure. When PORT is unset the check exits 0 without touching the network.
+# Liveness only. The health endpoint is off unless PORT is set and listens on
+# all interfaces by default (HOST overrides); Bolt retries a Slack outage
+# forever, so its 503 is not a readiness failure. When PORT is unset the check
+# exits 0 without touching the network.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
   CMD node -e "if (!process.env.PORT) process.exit(0); fetch('http://127.0.0.1:' + process.env.PORT + '/health', { signal: AbortSignal.timeout(2000) }).then(() => process.exit(0)).catch(() => process.exit(1))"
 
