@@ -1,5 +1,48 @@
+import http from 'node:http';
 import { App, LogLevel } from '@slack/bolt';
 import { registerMessageHandler } from './handlers/messageHandler.js';
+
+let boltConnected = false;
+
+function sendJson(response, statusCode, payload) {
+  response.writeHead(statusCode, { 'content-type': 'application/json' });
+  response.end(JSON.stringify(payload));
+}
+
+function createHealthServer() {
+  return http.createServer((request, response) => {
+    const path = (request.url ?? '/').split('?')[0];
+
+    if (path !== '/health') {
+      sendJson(response, 404, { status: 'not_found' });
+      return;
+    }
+
+    if (boltConnected) {
+      sendJson(response, 200, { status: 'ready' });
+      return;
+    }
+
+    sendJson(response, 503, { status: 'connecting' });
+  });
+}
+
+function startHealthServer(port) {
+  const server = createHealthServer();
+
+  server.on('error', (error) => {
+    // eslint-disable-next-line no-console
+    console.error('Failed to start the health endpoint', error);
+    process.exit(1);
+  });
+
+  // Loopback only: this worker is outbound-only, so the health endpoint must
+  // stay unreachable from outside the container.
+  server.listen(port, '127.0.0.1', () => {
+    // eslint-disable-next-line no-console
+    console.log(`Health endpoint listening on port ${port}`);
+  });
+}
 
 export async function startApp() {
   const app = new App({
@@ -14,7 +57,13 @@ export async function startApp() {
 
   const port = Number(process.env.PORT ?? 3000);
 
+  if (process.env.PORT) {
+    startHealthServer(port);
+  }
+
   await app.start(port);
+
+  boltConnected = true;
   // eslint-disable-next-line no-console
   console.log(`⚡️ Slack AI Assistant is running on port ${port}`);
 }
