@@ -26,7 +26,16 @@ export function isFallbackReply(text) {
   return text === FALLBACK_REPLY;
 }
 
-export async function getChatCompletion({ userMessage, context = [] }) {
+/**
+ * The model every call uses unless the caller overrides it. Analytics records
+ * this value so a completion can be attributed to a model without reading the
+ * reply text.
+ */
+export function getModelName() {
+  return defaultModel;
+}
+
+export async function getChatCompletion({ userMessage, context = [], model = defaultModel }) {
   if (!process.env.OPENAI_API_KEY?.trim()) {
     throw new Error('OPENAI_API_KEY is not set.');
   }
@@ -38,7 +47,7 @@ export async function getChatCompletion({ userMessage, context = [] }) {
   ];
 
   const response = await getClient().responses.create({
-    model: defaultModel,
+    model,
     input: messages,
     max_output_tokens: defaultMaxTokens
   });

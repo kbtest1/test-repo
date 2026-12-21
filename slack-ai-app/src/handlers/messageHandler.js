@@ -1,5 +1,12 @@
-import { getChatCompletion, isFallbackReply } from '../services/openAiClient.js';
-import { ANALYTICS_EVENTS, analytics, bucketTextLength } from '../services/analytics.js';
+import { getChatCompletion, getModelName, isFallbackReply } from '../services/openAiClient.js';
+import {
+  ANALYTICS_EVENTS,
+  analytics,
+  bucketTextLength,
+  channelTypeOf,
+  classifyErrorClass,
+  newRequestId
+} from '../services/analytics.js';
 
 // Bot replies carry `bot_id`, and incoming webhooks carry the `bot_message`
 // subtype without one. Slack never sends `user: 'assistant'`; the legacy value
@@ -89,14 +96,23 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     // as a successful reply.
     const threadTs = message.thread_ts ?? message.ts;
     const startedAt = Date.now();
-    const identity = analytics.identify({
-      teamId: boltContext?.teamId ?? message.team,
-      userId: message.user
-    });
+    // One id per attempt, shared by every event of that attempt. It is a random
+    // UUID, so no channel or user id can leak through it.
+    const attempt = {
+      ...analytics.identify({
+        teamId: boltContext?.teamId ?? message.team,
+        userId: message.user
+      }),
+      request_id: newRequestId(),
+      channel_type: channelTypeOf({
+        channelType: message.channel_type,
+        channelId: message.channel
+      })
+    };
     let failedStep = ANALYTICS_EVENTS.MESSAGE_RECEIVED;
     let track = false;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...identity, source: 'message', ...properties });
+      if (track) analytics.capture(event, { ...attempt, source: 'message', ...properties });
     };
 
     try {
@@ -142,7 +158,9 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       record(ANALYTICS_EVENTS.MODEL_COMPLETION_FINISHED, {
         success: true,
         outcome: outcomeOf(responseText),
+        model: getModelName(),
         duration_ms: modelDurationMs,
+        latency_ms: modelDurationMs,
         response_length_bucket: bucketTextLength(responseText)
       });
 
@@ -152,19 +170,37 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
         thread_ts: threadTs
       });
 
-      record(ANALYTICS_EVENTS.REPLY_POSTED, { success: true, outcome: outcomeOf(responseText) });
+      record(ANALYTICS_EVENTS.REPLY_POSTED, {
+        success: true,
+        outcome: outcomeOf(responseText),
+        slack_ok: true,
+        latency_ms: Date.now() - startedAt
+      });
     } catch (error) {
+      logger.error(error);
+
+      // The error reply is attempted before the event is recorded so `slack_ok`
+      // states whether the user actually received it.
+      let slackOk = false;
+
+      try {
+        await say({
+          text: "I ran into an error generating a response. Please check the server logs for more details.",
+          thread_ts: threadTs
+        });
+        slackOk = true;
+      } catch (replyError) {
+        logger.error(replyError);
+      }
+
       record(ANALYTICS_EVENTS.HANDLER_FAILED, {
         failed_step: failedStep,
         success: false,
+        slack_ok: slackOk,
+        error_class: classifyErrorClass(error, { step: failedStep }),
         error_type: error?.name ?? 'Error',
-        duration_ms: Date.now() - startedAt
-      });
-
-      logger.error(error);
-      await say({
-        text: "I ran into an error generating a response. Please check the server logs for more details.",
-        thread_ts: threadTs
+        duration_ms: Date.now() - startedAt,
+        latency_ms: Date.now() - startedAt
       });
     }
   });
@@ -173,7 +209,12 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     await ack();
 
     const startedAt = Date.now();
-    const identity = analytics.identify({ teamId: command.team_id, userId: command.user_id });
+    // One id per attempt, shared by every event of that attempt.
+    const attempt = {
+      ...analytics.identify({ teamId: command.team_id, userId: command.user_id }),
+      request_id: newRequestId(),
+      channel_type: channelTypeOf({ channelId: command.channel_id })
+    };
     const track = counts({
       channel: command.channel_id,
       user: command.user_id,
@@ -181,7 +222,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     });
     let failedStep = ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...identity, source: 'slash_command', ...properties });
+      if (track) analytics.capture(event, { ...attempt, source: 'slash_command', ...properties });
     };
 
     record(ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED, {
@@ -197,26 +238,44 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       record(ANALYTICS_EVENTS.MODEL_COMPLETION_FINISHED, {
         success: true,
         outcome: outcomeOf(responseText),
+        model: getModelName(),
         duration_ms: modelDurationMs,
+        latency_ms: modelDurationMs,
         response_length_bucket: bucketTextLength(responseText)
       });
 
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
       await respond({ text: responseText, response_type: 'in_channel' });
 
-      record(ANALYTICS_EVENTS.REPLY_POSTED, { success: true, outcome: outcomeOf(responseText) });
+      record(ANALYTICS_EVENTS.REPLY_POSTED, {
+        success: true,
+        outcome: outcomeOf(responseText),
+        slack_ok: true,
+        latency_ms: Date.now() - startedAt
+      });
     } catch (error) {
+      logger.error(error);
+
+      let slackOk = false;
+
+      try {
+        await respond({
+          text: 'Something went wrong when talking to OpenAI. Please try again later.',
+          response_type: 'ephemeral'
+        });
+        slackOk = true;
+      } catch (replyError) {
+        logger.error(replyError);
+      }
+
       record(ANALYTICS_EVENTS.HANDLER_FAILED, {
         failed_step: failedStep,
         success: false,
+        slack_ok: slackOk,
+        error_class: classifyErrorClass(error, { step: failedStep }),
         error_type: error?.name ?? 'Error',
-        duration_ms: Date.now() - startedAt
-      });
-
-      logger.error(error);
-      await respond({
-        text: 'Something went wrong when talking to OpenAI. Please try again later.',
-        response_type: 'ephemeral'
+        duration_ms: Date.now() - startedAt,
+        latency_ms: Date.now() - startedAt
       });
     }
   });

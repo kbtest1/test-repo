@@ -6,9 +6,19 @@ import test, { after, beforeEach } from 'node:test';
 // own `complete` function.
 process.env.OPENAI_API_KEY ??= 'test-key';
 
-const { ANALYTICS_EVENTS, sanitizeProperties } = await import('../src/services/analytics.js');
-const { FALLBACK_REPLY } = await import('../src/services/openAiClient.js');
+const {
+  ANALYTICS_EVENTS,
+  CHANNEL_TYPES,
+  ERROR_CLASSES,
+  channelTypeOf,
+  classifyErrorClass,
+  sanitizeProperties
+} = await import('../src/services/analytics.js');
+const { FALLBACK_REPLY, getModelName } = await import('../src/services/openAiClient.js');
 const { registerMessageHandler } = await import('../src/handlers/messageHandler.js');
+
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const realFetch = globalThis.fetch;
 let sent = [];
@@ -27,7 +37,12 @@ function message(overrides = {}) {
   };
 }
 
-function harness({ complete = async () => 'assistant reply', threadMessages = [] } = {}) {
+function harness({
+  complete = async () => 'assistant reply',
+  threadMessages = [],
+  say,
+  replies
+} = {}) {
   const handlers = {};
 
   registerMessageHandler(
@@ -46,8 +61,12 @@ function harness({ complete = async () => 'assistant reply', threadMessages = []
   const run = (payload) =>
     handlers.message({
       message: payload,
-      client: { conversations: { replies: async () => ({ messages: threadMessages }) } },
-      say: async (reply) => said.push(reply),
+      client: {
+        conversations: {
+          replies: replies ?? (async () => ({ messages: threadMessages }))
+        }
+      },
+      say: say ?? (async (reply) => said.push(reply)),
       logger: { error() {} },
       context: { botUserId: 'UBOT', teamId: 'T123' }
     });
@@ -293,4 +312,205 @@ test('sanitizeProperties drops anything outside the allow-list', () => {
     }),
     { team_id: 'T1', user_key: 'a'.repeat(32), outcome: 'ok' }
   );
+});
+
+test('one attempt carries a single v4 request id shared by every event', async () => {
+  const { run } = harness();
+
+  await run(message());
+  await flush();
+  await run(message());
+  await flush();
+
+  const firstAttempt = sent.slice(0, 4).map((request) => request.body.properties.request_id);
+  const secondAttempt = sent.slice(4).map((request) => request.body.properties.request_id);
+
+  assert.equal(firstAttempt.length, 4, 'every event of the attempt carries the id');
+  assert.equal(new Set(firstAttempt).size, 1, 'the id is constant within one attempt');
+  assert.equal(new Set(secondAttempt).size, 1);
+  assert.notEqual(firstAttempt[0], secondAttempt[0], 'each attempt gets its own id');
+
+  for (const id of [...firstAttempt, ...secondAttempt]) {
+    assert.match(id, UUID_V4);
+  }
+});
+
+test('request_id contains no channel id and no user id', async () => {
+  const { run } = harness();
+  const channel = 'C0LANTERN1';
+  const user = 'U0LANTERN1';
+
+  await run(message({ channel, user }));
+  await flush();
+
+  assert.equal(sent.length, 4);
+
+  for (const { body } of sent) {
+    const id = body.properties.request_id;
+
+    assert.match(id, UUID_V4);
+    assert.equal(id.includes(channel), false, 'no channel id in the request id');
+    assert.equal(id.includes(user), false, 'no user id in the request id');
+    assert.equal(id.toLowerCase().includes(channel.toLowerCase()), false);
+    assert.equal(id.toLowerCase().includes(user.toLowerCase()), false);
+  }
+
+  const serialized = JSON.stringify(sent);
+
+  assert.equal(serialized.includes(channel), false);
+  assert.equal(serialized.includes(user), false);
+});
+
+test('channel_type is only channel, group or dm', async () => {
+  const { run } = harness();
+
+  await run(message({ channel: 'C1', channel_type: 'channel' }));
+  await run(message({ channel: 'G1', channel_type: 'mpim' }));
+  await run(message({ channel: 'D1', channel_type: 'im' }));
+  await flush();
+
+  assert.equal(sent.length, 12, 'three attempts emitted three events each');
+
+  const types = sent
+    .filter((request) => request.body.event === ANALYTICS_EVENTS.MESSAGE_RECEIVED)
+    .map((request) => request.body.properties.channel_type);
+
+  assert.deepEqual(types, ['channel', 'group', 'dm']);
+
+  for (const { body } of sent) {
+    assert.ok(
+      CHANNEL_TYPES.includes(body.properties.channel_type),
+      `unexpected channel_type: ${body.properties.channel_type}`
+    );
+  }
+
+  assert.equal(channelTypeOf({ channelType: 'app_home' }), 'dm');
+  assert.equal(channelTypeOf({ channelId: 'D0PRIVATE' }), 'dm');
+  assert.equal(channelTypeOf({ channelId: 'G0PRIVATE' }), 'group');
+  assert.equal(channelTypeOf({}), undefined, 'an unknown kind is omitted, not guessed');
+});
+
+test('the model completion records the model and its latency', async () => {
+  const { run } = harness();
+
+  await run(message());
+  await flush();
+
+  const completion = sent.find(
+    (request) => request.body.event === ANALYTICS_EVENTS.MODEL_COMPLETION_FINISHED
+  );
+  const properties = completion.body.properties;
+
+  assert.equal(properties.model, getModelName());
+  assert.equal(typeof properties.latency_ms, 'number');
+  assert.ok(properties.latency_ms >= 0);
+  assert.equal(properties.outcome, 'ok');
+});
+
+test('a delivered reply records slack_ok and the end-to-end latency', async () => {
+  const { run, said } = harness();
+
+  await run(message());
+  await flush();
+
+  const reply = sent.find((request) => request.body.event === ANALYTICS_EVENTS.REPLY_POSTED);
+
+  assert.equal(reply.body.properties.slack_ok, true);
+  assert.equal(typeof reply.body.properties.latency_ms, 'number');
+  assert.ok(reply.body.properties.latency_ms >= 0);
+  assert.equal(said.length, 1);
+});
+
+test('a reply Slack rejects records slack_ok false and a slack error class', async () => {
+  const { run } = harness({
+    say: async () => {
+      throw Object.assign(new Error('channel_not_found for C1'), { code: 'slack_webapi_error' });
+    }
+  });
+
+  await run(message());
+  await flush();
+
+  const failed = sent.at(-1);
+
+  assert.equal(failed.body.event, ANALYTICS_EVENTS.HANDLER_FAILED);
+  assert.equal(failed.body.properties.slack_ok, false);
+  assert.equal(failed.body.properties.failed_step, 'reply_posted');
+  assert.equal(failed.body.properties.error_class, 'slack_error');
+  assert.equal(JSON.stringify(sent).includes('channel_not_found'), false);
+});
+
+test('an error becomes a bounded error class, never the raw message', async () => {
+  const rateLimited = harness({
+    complete: async () => {
+      throw Object.assign(new Error('429 rate limit for C1 and U1 while asking how to deploy'), {
+        status: 429
+      });
+    }
+  });
+
+  await rateLimited.run(message({ channel: 'C1', user: 'U1' }));
+  await flush();
+
+  const failed = sent.at(-1).body.properties;
+
+  assert.equal(failed.error_class, 'rate_limit');
+  assert.ok(ERROR_CLASSES.includes(failed.error_class));
+  assert.equal(JSON.stringify(sent).includes('rate limit for'), false);
+  assert.equal(JSON.stringify(sent).includes('how to deploy'), false);
+
+  sent = [];
+  const unknown = harness({
+    complete: async () => {
+      throw new Error('unexpected token sk-live-secret');
+    }
+  });
+
+  await unknown.run(message());
+  await flush();
+
+  const unknownFailed = sent.at(-1).body.properties;
+
+  assert.equal(unknownFailed.error_class, 'model_error', 'an unclassified model failure stays bounded');
+  assert.ok(ERROR_CLASSES.includes(unknownFailed.error_class));
+  assert.equal(JSON.stringify(sent).includes('sk-live-secret'), false);
+});
+
+test('sanitizeProperties drops blocked keys and out-of-set values', () => {
+  const uuid = '3f2b8c1e-4a5d-4e6f-8a9b-0c1d2e3f4a5b';
+
+  assert.deepEqual(
+    sanitizeProperties({
+      request_id: uuid,
+      channel_type: 'dm',
+      model: 'gpt-4o-mini',
+      latency_ms: 42,
+      slack_ok: true,
+      error_class: 'timeout',
+      // Blocked by contract, whatever the caller sends.
+      user: 'U1',
+      channel: 'C123',
+      error_message: 'raw provider text',
+      notification: { text: 'hi' }
+    }),
+    {
+      request_id: uuid,
+      channel_type: 'dm',
+      model: 'gpt-4o-mini',
+      latency_ms: 42,
+      slack_ok: true,
+      error_class: 'timeout'
+    }
+  );
+
+  // A channel id or user id in the request id slot is refused outright.
+  assert.deepEqual(sanitizeProperties({ request_id: 'C0LANTERN1' }), {});
+  assert.deepEqual(sanitizeProperties({ request_id: 'U0LANTERN1' }), {});
+  assert.deepEqual(sanitizeProperties({ channel_type: 'im' }), {}, 'Slack kinds are mapped only in code');
+  assert.deepEqual(sanitizeProperties({ error_class: 'Error: boom' }), {});
+  assert.deepEqual(sanitizeProperties({ model: 'model with spaces and text' }), {});
+  assert.deepEqual(sanitizeProperties({ latency_ms: -1 }), {});
+  assert.deepEqual(sanitizeProperties({ slack_ok: 'yes' }), {});
+  assert.equal(classifyErrorClass({ status: 401 }), 'auth_error');
+  assert.equal(classifyErrorClass({ code: 'ETIMEDOUT' }), 'timeout');
 });
