@@ -5,6 +5,7 @@ import {
   bucketTextLength,
   channelTypeOf,
   classifyErrorClass,
+  isTestTraffic,
   newRequestId
 } from '../services/analytics.js';
 
@@ -62,18 +63,8 @@ export function isBotMessage(message = {}, botUserId) {
 const countedKeys = new Set();
 const COUNTED_KEY_LIMIT = 1000;
 
-function idList(value) {
-  return new Set(
-    String(value ?? '')
-      .split(',')
-      .map((id) => id.trim())
-      .filter(Boolean)
-  );
-}
-
-function counts({ channel, user, key }, env = process.env) {
-  if (idList(env.ANALYTICS_TEST_CHANNEL_IDS).has(channel)) return false;
-  if (idList(env.ANALYTICS_TEST_USER_IDS).has(user)) return false;
+function counts({ channel, user, key }) {
+  if (isTestTraffic({ channel, user })) return false;
   if (!key) return true;
   if (countedKeys.has(key)) return false;
 
@@ -90,7 +81,10 @@ function outcomeOf(text) {
   return isFallbackReply(text) ? 'fallback' : 'ok';
 }
 
-export function registerMessageHandler(app, { complete = getChatCompletion } = {}) {
+export function registerMessageHandler(
+  app,
+  { complete = getChatCompletion, analyticsClient = analytics } = {}
+) {
   app.message(async ({ message, client, say, logger, context: boltContext }) => {
     // Resolved before the try block so the error reply lands in the same thread
     // as a successful reply.
@@ -99,7 +93,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     // One id per attempt, shared by every event of that attempt. It is a random
     // UUID, so no channel or user id can leak through it.
     const attempt = {
-      ...analytics.identify({
+      ...analyticsClient.identify({
         teamId: boltContext?.teamId ?? message.team,
         userId: message.user
       }),
@@ -112,7 +106,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     let failedStep = ANALYTICS_EVENTS.MESSAGE_RECEIVED;
     let track = false;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...attempt, source: 'message', ...properties });
+      if (track) analyticsClient.capture(event, { ...attempt, source: 'message', ...properties });
     };
 
     try {
@@ -170,9 +164,16 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
         thread_ts: threadTs
       });
 
+      const outcome = outcomeOf(responseText);
+      // Only counted traffic can own the first reply, and a fallback answer is
+      // not a successful reply.
+      const firstReplyDay =
+        track && outcome === 'ok' ? analyticsClient.markFirstReply({ at: startedAt }) : undefined;
+
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
-        outcome: outcomeOf(responseText),
+        outcome,
+        ...(firstReplyDay ? { first_reply_day: firstReplyDay } : {}),
         // `say` may return no payload, so undefined counts as delivered; `ok: false` is a failure.
         slack_ok: posted?.ok ?? true,
         latency_ms: Date.now() - startedAt
@@ -212,7 +213,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     const startedAt = Date.now();
     // One id per attempt, shared by every event of that attempt.
     const attempt = {
-      ...analytics.identify({ teamId: command.team_id, userId: command.user_id }),
+      ...analyticsClient.identify({ teamId: command.team_id, userId: command.user_id }),
       request_id: newRequestId(),
       channel_type: channelTypeOf({ channelId: command.channel_id })
     };
@@ -223,7 +224,7 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
     });
     let failedStep = ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED;
     const record = (event, properties) => {
-      if (track) analytics.capture(event, { ...attempt, source: 'slash_command', ...properties });
+      if (track) analyticsClient.capture(event, { ...attempt, source: 'slash_command', ...properties });
     };
 
     record(ANALYTICS_EVENTS.ASK_AI_COMMAND_INVOKED, {
@@ -248,9 +249,14 @@ export function registerMessageHandler(app, { complete = getChatCompletion } = {
       failedStep = ANALYTICS_EVENTS.REPLY_POSTED;
       const posted = await respond({ text: responseText, response_type: 'in_channel' });
 
+      const outcome = outcomeOf(responseText);
+      const firstReplyDay =
+        track && outcome === 'ok' ? analyticsClient.markFirstReply({ at: startedAt }) : undefined;
+
       record(ANALYTICS_EVENTS.REPLY_POSTED, {
         success: true,
-        outcome: outcomeOf(responseText),
+        outcome,
+        ...(firstReplyDay ? { first_reply_day: firstReplyDay } : {}),
         // `respond` may return no payload, so undefined counts as delivered; `ok: false` is a failure.
         slack_ok: posted?.ok ?? true,
         latency_ms: Date.now() - startedAt
