@@ -55,6 +55,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -98,6 +99,7 @@ team_days AS (
     SELECT DISTINCT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -170,6 +172,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -223,6 +226,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id, e.user_key
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t

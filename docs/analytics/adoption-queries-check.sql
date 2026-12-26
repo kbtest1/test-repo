@@ -30,6 +30,14 @@
 -- team_id on 2026-12-07. None may create an A-D1, A-N1 or A-P1 row, and none
 -- may change a count.
 --
+--   TV   one `message_received` on 2026-12-01 with `source = 'verification'`,
+--        team_id T_VERIFY_ANALYTICS and no user_key: the shape of the row
+--        `npm run verify:analytics` sends. Counted, it turns one operator
+--        ingestion check into a phantom active team (2026-12-01 teams 2 -> 3,
+--        messages per team 3.00 -> 2.33, A-W1 teams 2 -> 3 and average
+--        2.00 -> 3.00, A-N1 new teams 2 -> 3, A-P1 teams_without_key 0 -> 1),
+--        so the R1-R8 assertions below pin every one of those counts.
+--
 -- Expected values:
 --
 --   A-D1  12-01 2 teams 6 messages 3.00 | 12-02 1 1 1.00 | 12-05 1 1 1.00
@@ -100,7 +108,10 @@ INSERT INTO events (event_name, distinct_id, team_id, user_key, source, outcome,
 ('message_received', 'T04:u7', 'T04', 'u7', 'message', NULL, '2026-12-06T00:00:05Z'),
 -- Excluded rows: configured test traffic, and a message with no team_id.
 ('message_received', 'TTEST', 'TTEST', 'test-user', 'message', NULL, '2026-12-06T12:00:00Z'),
-('message_received', 'unknown-slack-identity', NULL, 'u9', 'message', NULL, '2026-12-07T09:00:00Z');
+('message_received', 'unknown-slack-identity', NULL, 'u9', 'message', NULL, '2026-12-07T09:00:00Z'),
+-- TV: the operator's ingestion check, one `source = 'verification'` row with a
+-- real-looking team_id and no user_key. No adoption statement may count it.
+('message_received', 'T_VERIFY_ANALYTICS', 'T_VERIFY_ANALYTICS', NULL, 'verification', NULL, '2026-12-01T11:00:00Z');
 
 -- A-D1, unchanged from adoption-queries.sql.
 DROP TABLE IF EXISTS ad1_rows;
@@ -113,6 +124,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -147,6 +159,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -177,6 +190,7 @@ eligible AS (
     SELECT substr(datetime(e.ts, '-5 hours'), 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -208,6 +222,7 @@ team_days AS (
     SELECT DISTINCT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -275,6 +290,7 @@ team_days AS (
     SELECT DISTINCT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -337,6 +353,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -382,6 +399,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -423,6 +441,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id, e.user_key
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -470,6 +489,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id, e.user_key
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -516,6 +536,7 @@ eligible AS (
     SELECT substr(e.ts, 1, 10) AS day, e.team_id, e.user_key
     FROM events e
     WHERE e.event_name = 'message_received'
+      AND e.source = 'message'
       AND e.team_id IS NOT NULL
       AND NOT EXISTS (
           SELECT 1 FROM test_traffic t
@@ -557,14 +578,15 @@ CREATE TEMP TABLE checks (
     expected TEXT
 );
 
--- Fixture shape controls.
+-- Fixture shape controls. The counts include the one `source = 'verification'`
+-- row, which is present in the store but must not reach any adoption count.
 INSERT INTO checks
-SELECT 'control eligible message rows', CAST(COUNT(*) AS TEXT), '10'
+SELECT 'control eligible message rows', CAST(COUNT(*) AS TEXT), '11'
 FROM events
 WHERE event_name = 'message_received' AND team_id IS NOT NULL AND team_id <> 'TTEST';
 
 INSERT INTO checks
-SELECT 'control distinct teams', CAST(COUNT(DISTINCT team_id) AS TEXT), '4'
+SELECT 'control distinct teams', CAST(COUNT(DISTINCT team_id) AS TEXT), '5'
 FROM events WHERE event_name = 'message_received' AND team_id IS NOT NULL AND team_id <> 'TTEST';
 
 -- A-D1: one assertion per printed row, on the full value shape.
@@ -797,6 +819,58 @@ SELECT
     CAST((SELECT SUM(active_teams) FROM ap1_nokey_rows) AS TEXT) || '|' ||
     CAST((SELECT SUM(teams_without_key) FROM ap1_nokey_rows) AS TEXT),
     '6|6';
+
+-- Phantom team: `npm run verify:analytics` sends one `message_received` with
+-- `source = 'verification'` and a real-looking team_id, so a statement that
+-- filters only on `event_name` reads one operator run as a new active team.
+-- Row TV is that row; every count below must hold its value without it.
+INSERT INTO checks
+SELECT
+    'R1 A-D1 2026-12-01 active_teams ignores a source=verification row',
+    CAST((SELECT active_teams FROM ad1_rows WHERE day = '2026-12-01') AS TEXT),
+    '2';
+
+INSERT INTO checks
+SELECT
+    'R2 A-D1 2026-12-01 messages_per_active_team ignores a source=verification row',
+    COALESCE((SELECT printf('%.2f', messages_per_active_team) FROM ad1_rows WHERE day = '2026-12-01'), 'NULL'),
+    '3.00';
+
+INSERT INTO checks
+SELECT
+    'R3 A-W1 2026-12-01 active_teams ignores a source=verification row',
+    CAST((SELECT active_teams FROM aw1_rows WHERE day = '2026-12-01') AS TEXT),
+    '2';
+
+INSERT INTO checks
+SELECT
+    'R4 A-W1 2026-12-01 avg_active_teams_per_day ignores a source=verification row',
+    COALESCE((SELECT printf('%.2f', avg_active_teams_per_day) FROM aw1_rows WHERE day = '2026-12-01'), 'NULL'),
+    '2.00';
+
+INSERT INTO checks
+SELECT
+    'R5 A-N1 2026-12-01 new_teams ignores a source=verification row',
+    CAST((SELECT new_teams FROM an1_rows WHERE day = '2026-12-01') AS TEXT),
+    '2';
+
+INSERT INTO checks
+SELECT
+    'R6 A-N1 2026-12-01 active_teams ignores a source=verification row',
+    CAST((SELECT active_teams FROM an1_rows WHERE day = '2026-12-01') AS TEXT),
+    '2';
+
+INSERT INTO checks
+SELECT
+    'R7 A-P1 2026-12-01 active_teams ignores a source=verification row',
+    CAST((SELECT active_teams FROM ap1_rows WHERE day = '2026-12-01') AS TEXT),
+    '2';
+
+INSERT INTO checks
+SELECT
+    'R8 A-P1 2026-12-01 teams_without_key ignores a source=verification row',
+    CAST((SELECT teams_without_key FROM ap1_rows WHERE day = '2026-12-01') AS TEXT),
+    '0';
 
 -- Each assertion, then the totals.
 SELECT metric, actual, expected,
