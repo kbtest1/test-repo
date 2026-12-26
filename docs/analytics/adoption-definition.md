@@ -117,8 +117,14 @@ the store's retention, not of the product.
 | `message_received` | `team_id`, `user_key`, `ts`, `source` | Fires once per counted message, after the subtype filter and the test-traffic guard, so it counts messages the bot will answer. `team_id` comes from the Bolt context or the message, `user_key` from the salted hash of the Slack user id, and `ts` from the capture timestamp. |
 
 `source = 'message'` holds on every one of these rows because
-`handlers/messageHandler.js` sets it for the message journey. The statements do
-not filter on it: `message_received` is emitted only there.
+`handlers/messageHandler.js` sets it for the message journey, and A-D1, A-W1,
+A-N1 and A-P1 now filter on it (`AND e.source = 'message'`), the way the KPI
+statements in `kpi-queries.sql` already do. The filter is load-bearing:
+`npm run verify:analytics` sends one `message_received` with
+`source = 'verification'` and a real-looking `team_id`, so without the filter a
+single operator ingestion check counts as an active team, a new team, and a team
+without a key. The `source = 'verification'` row is excluded from every adoption
+count, and the R1-R8 assertions in `adoption-queries-check.sql` pin that.
 
 ## What the number cannot tell you
 
